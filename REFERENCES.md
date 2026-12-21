@@ -15,3 +15,15 @@ Skills de terceiros consultadas. Para estudar uma delas, copie a pasta da skill 
 | [skill-creator](https://github.com/anthropics/skills/tree/main/skills/skill-creator) | `c82f95bc9d` | Apache 2.0 | Criar, testar e melhorar skills |
 | [systematic-debugging](https://github.com/obra/superpowers/tree/main/skills/systematic-debugging) | `522986dabe` | MIT | Achar a causa de um bug antes de corrigir |
 | [security-audit](https://github.com/cloudflare/security-audit-skill/tree/main/skills/security-audit) | `ff8913ca90` | MIT | Auditoria de segurança de código |
+| [quiz](https://github.com/YudiG12/ganeko-skills/tree/main/skills/beta/quiz) | `187e040321` | MIT | Perguntas para conferir se entendi um PR, código ou conceito |
+| [lesson](https://github.com/YudiG12/ganeko-skills/tree/main/skills/beta/lesson) | `187e040321` | MIT | Aula visual em HTML sobre um conceito |
+| [video-lesson](https://github.com/YudiG12/ganeko-skills/tree/main/skills/beta/video-lesson) | `187e040321` | MIT (usa Remotion, com licença própria) | Vídeo narrado e animado sobre um conceito |
+| [playwright-cli](https://github.com/microsoft/playwright-cli/tree/main/skills/playwright-cli) | `d699ce8a1b` | Apache 2.0 | Controlar o navegador pelo terminal e testar páginas |
+
+## Ferramentas
+
+Dependem de instalação própria, então ficam só como link.
+
+| Ferramenta | Commit consultado | Licença | Por que consultar |
+|---|---|---|---|
+| [hyperframes](https://github.com/heygen-com/hyperframes) | `4ce36b1c27` | Apache 2.0 | Criar e editar vídeos a partir de HTML |
