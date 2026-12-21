@@ -1,0 +1,5 @@
+# Skills de terceiros, só para consulta (ver REFERENCES.md)
+_reference/
+
+.claude/settings.local.json
+.env
