@@ -12,6 +12,7 @@ Minhas skills para agentes de código.
 ## Skills
 
 - [`ascii-animation`](skills/ascii-animation/SKILL.md): cria animações em arte ASCII num HTML único, em loop perfeito, e confere o resultado num navegador.
+- [`codebase-study`](skills/codebase-study/SKILL.md): transforma um projeto em guias de estudo (escolhas, tradeoffs, armadilhas, termos e perguntas de entrevista) e conduz entrevistas simuladas, na língua de quem usa. Só roda quando chamada: `/codebase-study`.
 
 ## Instalar
 

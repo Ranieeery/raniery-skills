@@ -1,0 +1,5 @@
+interface:
+  display_name: "Codebase Study"
+  short_description: "Study guides and mock interviews from a codebase"
+policy:
+  allow_implicit_invocation: false
