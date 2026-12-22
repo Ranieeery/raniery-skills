@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Confere uma animação ASCII em HTML num navegador sem janela (Chrome, Edge ou Chromium). Só usa a biblioteca padrão.
 
-uso: python verificar.py cena.html [--dur 8] [--fps 30] [--query "cx=540&cy=600&s=1"] [--tira tira.png] [--ms 30]
+uso: python verificar.py cena.html [--dur 8] [--fps 30] [--query "cx=540&cy=600&s=1"] [--tira tira.png] [--foto foto.png --em 1.3] [--ms 30]
 
 A página precisa de um <canvas> e de window.desenhar(t). Sai com código 1 se algo falhar.
 --dur e --fps são lidos do arquivo (DUR = 8, FPS = 30) quando não vierem na linha de comando.
@@ -55,6 +55,7 @@ r.tempos=tempos;r.aceso=aceso;
 const q=8,s=document.createElement('canvas'),e=0.35;s.width=Math.round(W*e)*4;s.height=Math.round(H*e)*2;const sg=s.getContext('2d');
 for(let i=0;i<q;i++){desenhar(i*DUR/q);sg.drawImage(c,(i%4)*s.width/4,(i>>2)*s.height/2,s.width/4,s.height/2)}
 r.tira=s.toDataURL('image/png');
+if(__EM__!==null){desenhar(__EM__);r.foto=c.toDataURL('image/png')}
 }catch(x){r.erros.push(String(x&&x.stack||x))}
 fim()})();</script>"""
 
@@ -98,6 +99,8 @@ def main():
     ap.add_argument("--fps", type=float)
     ap.add_argument("--query", default="")
     ap.add_argument("--tira", type=Path)
+    ap.add_argument("--foto", type=Path, help="salva um quadro em tamanho real")
+    ap.add_argument("--em", type=float, default=0.0, help="instante da foto, em segundos")
     ap.add_argument("--ms", type=float, default=30)
     o = ap.parse_args()
     fonte = o.arquivo.read_text("utf-8")
@@ -105,7 +108,7 @@ def main():
 
     i = re.search(r"<head[^>]*>", fonte, re.IGNORECASE)
     pagina = fonte[: i.end()] + ANTES + fonte[i.end():] if i else ANTES + fonte
-    prova = DEPOIS.replace("__DUR__", repr(dur)).replace("__FPS__", repr(fps))
+    prova = DEPOIS.replace("__DUR__", repr(dur)).replace("__FPS__", repr(fps)).replace("__EM__", repr(o.em) if o.foto else "null")
     j = pagina.lower().rfind("</body>")
     pagina = pagina[:j] + prova + pagina[j:] if j >= 0 else pagina + prova
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
@@ -157,9 +160,10 @@ def main():
     diz(p95(r["tempos"]) < o.ms, f"tempo por quadro: mediana {med(r['tempos']):.0f} ms, 95% em até {p95(r['tempos']):.0f} ms (limite {o.ms:g})", aviso=True)
     fora = re.findall(r"""(?:src|href)\s*=\s*["']https?://[^"']+|@import[^;]+|\bfetch\(|\bimport\s*\(""", fonte)
     diz(not fora, "arquivo único, sem nada de fora" if not fora else "depende de algo externo: " + fora[0])
-    if o.tira:
-        o.tira.write_bytes(base64.b64decode(r["tira"].split(",", 1)[1]))
-        print("tira    ", o.tira)
+    for nome, destino in (("tira", o.tira), ("foto", o.foto)):
+        if destino:
+            destino.write_bytes(base64.b64decode(r[nome].split(",", 1)[1]))
+            print(f"{nome}    ", destino)
     sys.exit(1 if falhas else 0)
 
 

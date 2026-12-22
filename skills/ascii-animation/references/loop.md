@@ -27,9 +27,10 @@ function pulso(p, K){ const g = 0.25 + Math.atan(K * Math.tan(PI * (p - Math.rou
 
 **Girar com velocidades diferentes** (dentro mais rápido que fora). Uma textura só se enrola até virar listras e não volta. Duas saídas:
 - *Grupos de gêmeas:* cada partícula pertence a um grupo de `N` iguais, igualmente espaçadas na mesma órbita. No loop o grupo anda `J` posições, com `J = Math.round(N * voltas)`: cada uma chega ao lugar de outra. Se elas piscam, a fase muda de gêmea para gêmea (`TAU * Q * i / N`) e a frequência é um inteiro mais `Q * J / N`.
+- *Cena inteira com simetria:* para girar um objeto cheio de enfeites, construa um quarto dele, repita 4 vezes e gire um quarto de volta. Galhos, bolas e luzes chegam ao lugar dos gêmeos. Luz que pisca `n + k/4` vezes, com a fase adiantada `k/4` em cada quarto, também chega ao mesmo brilho, e os quartos não piscam juntos.
 - *Anéis misturados:* divida o raio em uns 9 anéis. O anel `k` tem textura com simetria `m` e gira `J/m` de volta, mais rápido por dentro. Em cada ponto, misture os dois anéis vizinhos com peso suave.
 
-**Correr sem fim** (plâncton, neve, estrelas próximas). Filas de `M` pontos iguais, espaçados de `PER / M`. No loop cada um anda um espaço e ocupa o lugar do seguinte. O desvio lateral depende da **posição** (`sin(n * TAU * y / PER)`), não do tempo. `PER` é maior que a tela, para a volta acontecer fora dela. Coisas pequenas devem andar menos de meia célula por quadro; mais rápido que isso, parecem piscar em vez de se mover.
+**Correr sem fim** (plâncton, neve, estrelas próximas). Filas de `M` pontos iguais, espaçados de `PER / M`. No loop cada um anda um espaço e ocupa o lugar do seguinte. Se os iguais também giram (asteroides), o de número `i` gira `K * (i + T) / M` de volta, com `K` inteiro: ao chegar ao lugar do seguinte, chega à rotação dele. O desvio lateral depende da **posição** (`sin(n * TAU * y / PER)`), não do tempo. `PER` é maior que a tela, para a volta acontecer fora dela. Coisas pequenas devem andar menos de meia célula por quadro; mais rápido que isso, parecem piscar em vez de se mover.
 
 **Ruído que anda.** Ruído com período inteiro `P` no eixo do movimento (`ruido(x, y, P, k)` na base repete em `x`), deslocado de um múltiplo de `P` por loop. Camadas com múltiplos diferentes escondem a repetição.
 

@@ -1,6 +1,8 @@
 ---
 name: ascii-animation
-description: Cria animações hipnotizantes em arte ASCII num único arquivo HTML com canvas, sem bibliotecas, em loop perfeito, com luz, volume, cor e brilho feitos só de letras. Use sempre que pedirem arte ASCII animada, "tema ASCII", cena ou fundo feito de letras ou caracteres, loop em canvas com texto, post animado de letras para Instagram, TikTok ou Reels, cartão animado (Natal, aniversário, flores) em ASCII, ou para melhorar, ajustar ou consertar uma animação dessas (loop que pula, chuvisco, lentidão), mesmo que não digam "skill". Also use for ASCII art animation, ASCII shader look, looping text-character canvas scenes. Não use para banner ASCII estático de terminal nem para diagramas em texto.
+description: Creates and fixes ASCII art animations in a single HTML canvas file, seamlessly looping, with light, color and volume made only of text characters. Use for animated ASCII scenes, themes, backgrounds, social posts or greeting cards, or when one of these animations jumps at the loop, flickers or runs slowly. Not for static terminal banners or text diagrams.
+metadata:
+  version: "1.1.0"
 ---
 
 # Animação em ASCII
@@ -15,19 +17,19 @@ A diferença vem de uma ideia só: **calcule luz, não letras**. A cena é uma s
 
 2. **Planeje o loop antes de escrever código.** Liste cada movimento e como ele volta ao começo. Se algo gira com velocidades diferentes, cai, nasce ou sobe, leia [references/loop.md](references/loop.md): loop remendado no fim quase sempre exige refazer a cena.
 
-3. **Copie [assets/base.html](assets/base.html)** com o nome da cena e troque só o bloco CENA (e o FORMATO, se preciso). A base já traz o motor pronto: máscaras das letras, soma de luz em sub-célula, bloom, conversão em letras e controle. Não reescreva o motor: ele guarda correções sutis, como a letra que se dissolve na seguinte perto do limiar.
+3. **Copie [assets/base.html](assets/base.html)** com o nome da cena e troque só o bloco CENA (e o FORMATO, se preciso). A base já traz o motor pronto: máscaras das letras, soma de luz em sub-célula, bloom, conversão em letras e controle. Não reescreva o motor: ele guarda correções sutis, como a letra que se dissolve na seguinte perto do limiar. Para esferas, bichos, rochas, objetos e figuras pequenas, cole de [assets/pecas.js](assets/pecas.js) as peças que for usar, em vez de reescrevê-las.
 
 4. **Modele a cena.** Consulte em [references/formas.md](references/formas.md) a técnica do tipo de assunto: disco, corpo translúcido, tentáculo, pétala, sólido, partículas, texto. Faça primeiro o protagonista parado e bonito, depois o movimento, depois o fundo.
 
 5. **Verifique com o script** (precisa de Python 3.10+ e Chrome, Edge ou Chromium):
 
    ```bash
-   python scripts/verificar.py cena.html --tira tira.png
+   python scripts/verificar.py cena.html --tira tira.png --foto foto.png --em 1.3
    ```
 
    Ele desenha todos os quadros e acusa emenda ruim, saltos, chuvisco, quadro vazio, lentidão e falta de determinismo. Sem navegador disponível, diga que a verificação não foi feita.
 
-6. **Olhe a tira.** O script salva 8 quadros do loop numa imagem; abra e julgue. Os números não dizem se a rosa parece uma rosa. Pergunte: reconheço o assunto em um segundo? Há contraste entre claro e escuro dentro do protagonista? Qualquer quadro serviria de capa? O fundo compete com ele? Corrija e rode de novo; espere duas ou três voltas.
+6. **Olhe a tira e a foto.** A tira mostra 8 momentos do loop; a foto, o instante `--em` em tamanho real, onde aparecem rosto ilegível e luz estourada que a tira esconde. Abra as duas e julgue. Os números não dizem se a rosa parece uma rosa. Pergunte: reconheço o assunto em um segundo? Há contraste entre claro e escuro dentro do protagonista? Qualquer quadro serviria de capa? O fundo compete com ele? Procure o sintoma em [references/ajustes.md](references/ajustes.md), corrija e rode de novo; espere duas ou três voltas.
 
 ## O contrato da cena
 
