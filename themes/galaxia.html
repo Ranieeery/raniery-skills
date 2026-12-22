@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Galáxia espiral ASCII</title>
+<script>
+// ============ ENQUADRAMENTO (também pela URL: ?cx=540&cy=600&s=1) ============
+var CENTRO_X = 540;   // centro do núcleo, em px
+var CENTRO_Y = 600;   // centro do núcleo, em px
+var ESCALA   = 1;     // 1 = galáxia com ~92% da largura da tela
+// =============================================================================
+</script>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center}
+  canvas{display:block;max-width:100vw;max-height:100vh}
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1350"></canvas>
+<script>
+(function(){
+'use strict';
+/* COMO O LOOP FECHA
+   - O desenho dos braços (onda de densidade) tem simetria de 180 graus e dá meia volta em 8 s.
+   - As estrelas têm velocidade própria, maior no centro. Cada uma pertence a um grupo de N
+     estrelas iguais, igualmente espaçadas na mesma órbita; em 8 s o grupo avança J posições,
+     então cada estrela chega exatamente ao lugar de uma gêmea.
+   - Balanço, respiração, pulsos e piscadas completam ciclos compatíveis com isso. */
+
+const q = new URLSearchParams(location.search);
+const num = (k, d) => { const v = parseFloat(q.get(k)); return Number.isFinite(v) ? v : d; };
+const CX = num('cx', CENTRO_X), CY = num('cy', CENTRO_Y);
+const S = Math.max(0.05, num('s', ESCALA));
+
+const W = 1080, H = 1350, CW = 11, CH = 13, DUR = 8, FPS = 30;
+const COLS = 99, ROWS = 104, OX = -4, OY = -1, NC = COLS * ROWS;
+const TAU = Math.PI * 2, PI = Math.PI;
+const RMAX = 530;                       // raio do disco (px, escala 1)
+const ctx = document.getElementById('c').getContext('2d', { alpha: false });
+const img = ctx.createImageData(W, H), px = img.data, px32 = new Uint32Array(px.buffer);
+
+// ---------- utilidades determinísticas ----------
+let semente = 20817;
+function rnd(){ semente = (semente + 0x6D2B79F5) | 0; let a = semente;
+  a = Math.imul(a ^ a >>> 15, a | 1); a ^= a + Math.imul(a ^ a >>> 7, a | 61);
+  return ((a ^ a >>> 14) >>> 0) / 4294967296; }
+function gauss(){ return Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(TAU * rnd()); }
+const suave = (a, b, x) => { x = (x - a) / (b - a); x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); };
+function hash(x, y, k){ let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(k, 1274126177) | 0;
+  h = Math.imul(h ^ h >>> 13, 1274126177); return ((h ^ h >>> 16) >>> 0) / 4294967296; }
+// ruído suave, periódico em x (período inteiro P)
+function ruido(x, y, P, k){
+  const xi = Math.floor(x), yi = Math.floor(y); let u = x - xi, v = y - yi;
+  u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v);
+  const a = ((xi % P) + P) % P, b = (a + 1) % P;
+  return (hash(a, yi, k) * (1 - u) + hash(b, yi, k) * u) * (1 - v)
+       + (hash(a, yi + 1, k) * (1 - u) + hash(b, yi + 1, k) * u) * v;
+}
+
+// ---------- letras ----------
+const RAMPA = ' .:-=+*#%@', NL = RAMPA.length;
+const letras = [];
+(function(){
+  const c = document.createElement('canvas'); c.width = CW; c.height = CH;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.font = 'bold 14px Consolas, Menlo, "DejaVu Sans Mono", "Courier New", monospace';
+  g.textAlign = 'center'; g.textBaseline = 'alphabetic'; g.fillStyle = '#fff';
+  for (const ch of RAMPA) {
+    g.clearRect(0, 0, CW, CH);
+    const m = g.measureText(ch);
+    // centraliza cada letra na célula, menos o ponto, que fica um pouco abaixo do meio
+    const y = ch === ' ' ? 10 : CH / 2 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2 + (ch === '.' ? 1.5 : 0);
+    g.fillText(ch, CW / 2, Math.round(y));
+    const d = g.getImageData(0, 0, CW, CH).data, a = new Float32Array(CW * CH);
+    for (let i = 0; i < a.length; i++) a[i] = d[i * 4 + 3] / 255;
+    letras.push(a);
+  }
+})();
+
+// ---------- desenho dos braços, em coordenadas polares (meia volta, simetria 180 graus) ----------
+const B = 2.35, RB = 66;                // abertura da espiral e raio da barra
+const fase = r => B * 0.5 * Math.log(1 + (r / RB) * (r / RB));
+const NR = 260, NP = 512, DR = 560 / (NR - 1);
+const tBraco = new Float32Array(NR * (NP + 1)), tPoeira = new Float32Array(NR * (NP + 1));
+for (let i = 0; i < NR; i++) {
+  const r = i * DR, lr = Math.log(r + 25) * 3.2, f = fase(r);
+  for (let j = 0; j <= NP; j++) {
+    const phi = (j % NP) / NP * PI;
+    const d0 = phi + f, x = d0 / PI;
+    const n1 = ruido(x * 5, lr * 1.3, 5, 1), n2 = ruido(x * 11, lr * 2.7, 11, 2), n3 = ruido(x * 23, lr * 5.5, 23, 3);
+    const nuvem = n1 * 0.45 + n2 * 0.33 + n3 * 0.22;
+    let d = d0 + (n1 - 0.5) * 0.30 + (n2 - 0.5) * 0.20;
+    d -= PI * Math.round(d / PI);                       // distância angular ao braço principal
+    let e = d0 + PI / 2 + 0.12 + (n2 - 0.5) * 0.34;
+    e -= PI * Math.round(e / PI);                       // idem, braço menor
+    const larg = 0.25 + 0.03 * r / RMAX;
+    const princ = Math.exp(-0.5 * (d / larg) ** 2) + 0.17 * Math.exp(-0.5 * (d / 0.52) ** 2);
+    const menor = Math.exp(-0.5 * (e / 0.17) ** 2) * suave(110, 190, r) * (1 - suave(340, 480, r)) * 0.62;
+    const borda = 1 - suave(425, RMAX, r + (nuvem - 0.5) * 80);
+    const env = (0.62 + 0.55 * Math.exp(-r / 190)) * borda;
+    const ini = suave(35, 110, r);
+    const k = i * (NP + 1) + j;
+    tBraco[k] = env * ((princ * ini + menor) * (0.10 + 1.75 * nuvem) + 0.035 + 0.12 * Math.exp(-r / 150));
+    // poeira: no lado de dentro (r menor) de cada braço
+    let p = d0 + 0.50 + (n2 - 0.5) * 0.20 + (n3 - 0.5) * 0.14; p -= PI * Math.round(p / PI);
+    let pm = d0 + PI / 2 + 0.44 + (n3 - 0.5) * 0.2; pm -= PI * Math.round(pm / PI);
+    tPoeira[k] = Math.min(1, (Math.exp(-0.5 * (p / 0.15) ** 2) * (0.75 + 0.6 * n2)
+      + 0.45 * Math.exp(-0.5 * (pm / 0.09) ** 2) * suave(130, 210, r) * (1 - suave(300, 420, r))))
+      * suave(16, 50, r) * (1 - suave(400, 500, r));
+  }
+}
+function amostra(T, r, phi){             // leitura bilinear; phi em radianos, qualquer valor
+  const a = r / DR; if (a >= NR - 1) return 0;
+  let b = phi / PI; b = (b - Math.floor(b)) * NP; if (b >= NP) b = 0;
+  const i = a | 0, j = b | 0, u = a - i, v = b - j, k = i * (NP + 1) + j, m = k + NP + 1;
+  return (T[k] * (1 - v) + T[k + 1] * v) * (1 - u) + (T[m] * (1 - v) + T[m + 1] * v) * u;
+}
+
+// ---------- estrelas: grupos de N gêmeas por órbita ----------
+const voltas = r => 0.36 + 0.55 / (1 + Math.pow(r / 150, 1.5));   // voltas em 8 s: dentro > fora
+const MAXE = 20000;
+let nE = 0, nDisco = 0;
+const eR = new Float32Array(MAXE), eA = new Float64Array(MAXE), eV = new Float64Array(MAXE), eZ = new Float32Array(MAXE),
+      eM = new Float32Array(MAXE), eF = new Float64Array(MAXE), eP = new Float64Array(MAXE), eK = new Float32Array(MAXE),
+      eCr = new Float32Array(MAXE), eCg = new Float32Array(MAXE), eCb = new Float32Array(MAXE);
+function grupo(r, z, m, N, giro, pisca, cor){
+  const J = Math.max(1, Math.round(N * giro)), a0 = rnd() * TAU, p0 = rnd() * TAU;
+  const Q = 1 + (rnd() * (N - 1) | 0);                 // defasagem da piscada entre gêmeas
+  let f = (Q * J / N) % 1; f += 1 + (rnd() * 3 | 0);   // ciclos em 8 s, compatível com a troca
+  for (let i = 0; i < N && nE < MAXE; i++, nE++) {
+    eR[nE] = r; eZ[nE] = z; eM[nE] = m; eA[nE] = a0 + TAU * i / N; eV[nE] = TAU * J / N;
+    eF[nE] = TAU * f; eP[nE] = p0 + TAU * Q * i / N; eK[nE] = pisca;
+    eCr[nE] = cor[0]; eCg[nE] = cor[1]; eCb[nE] = cor[2];
+  }
+}
+const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+while (nE < 15000) {
+  const r = 12 + 516 * Math.pow(rnd(), 0.60);
+  const z = gauss() * (5 + 34 * Math.exp(-r / 85));
+  const u = rnd(), brilhante = u > 0.90;
+  const m = brilhante ? 1.9 + 4.0 * Math.pow(rnd(), 2.2) : 0.16 + 0.50 * u;
+  const quente = 1 - suave(50, 190, r + gauss() * 25);
+  const frio = rnd() < 0.55 ? [0.40, 0.62, 1.0] : [0.74, 0.86, 1.0];
+  grupo(r, z, m, 9 + (rnd() * 13 | 0), voltas(r), brilhante ? 0.55 : 0.12, mix(frio, [1.0, 0.72, 0.36], quente));
+}
+nDisco = nE;
+while (nE < nDisco + 1500) {               // halo esferoidal, fraco e esparso
+  const R = 130 + 520 * Math.pow(rnd(), 0.8), c = 2 * rnd() - 1;
+  grupo(Math.max(15, R * Math.sqrt(1 - c * c)), R * c * 0.72, 0.13 + 0.42 * Math.pow(rnd(), 2.5), 5 + (rnd() * 6 | 0),
+        voltas(R) * 0.5, 0.4, [0.52, 0.62, 0.82]);
+}
+
+// ---------- nebulosas cor-de-rosa e aglomerados azuis (em pares, a 180 graus) ----------
+const nos = [];
+function no(r, desvio, tam, forca, cor, k, off){
+  const phi = -fase(r) + desvio + off, meio = rnd() < 0.5 ? 0.5 : 1.5, p = rnd() * TAU;
+  for (let h = 0; h < 2; h++)               // ciclos semi-inteiros: um acende quando o gêmeo apaga
+    nos.push({ r, a: phi + h * PI, tam, forca, cor, k, f: TAU * meio, p: p + h * PI });
+}
+for (let i = 0; i < 17; i++) {
+  const r = 120 + 335 * (i + rnd() * 0.7) / 17, dv = 0.02 + gauss() * 0.10, t = 8 + rnd() * 7;
+  const cor = rnd() < 0.5 ? [1, 0.22, 0.52] : [1, 0.16, 0.74];
+  no(r, dv, t, 0.95 + rnd() * 0.75, cor, 0.22, 0);
+  if (rnd() < 0.6) no(r + 12 + rnd() * 10, dv, t * 0.65, 0.7, cor, 0.22, 0);
+}
+for (let i = 0; i < 5; i++) no(185 + i * 48 + rnd() * 20, gauss() * 0.06, 7 + rnd() * 3, 0.7, [1, 0.30, 0.66], 0.22, -PI / 2 - 0.12);
+for (let i = 0; i < 18; i++) no(135 + 345 * (i + rnd()) / 18, 0.16 + gauss() * 0.11, 6 + rnd() * 5, 0.7 + rnd() * 0.7, [0.50, 0.84, 1], 0.12, 0);
+
+// ---------- fundo ----------
+const fundo = [];
+for (let i = 0; i < 620; i++) {
+  const perto = i < 170;
+  fundo.push({ x: rnd() * (W + 60) - 30, y: rnd() * (H + 60) - 30, d: perto ? 15 : 6,
+    m: perto ? 0.22 + 0.50 * Math.pow(rnd(), 3) : 0.08 + 0.10 * rnd(),
+    f: TAU * (1 + (rnd() * 3 | 0)), p: rnd() * TAU, k: perto ? 0.45 : 0.3,
+    c: rnd() < 0.25 ? [1, 0.84, 0.66] : [0.68, 0.79, 1] });
+}
+const longe = [
+  { x: 178, y: 168, a: 34, b: 13, g: -0.6, m: 0.50, c: [0.95, 0.80, 0.66] },
+  { x: 902, y: 1130, a: 40, b: 15, g: 0.45, m: 0.46, c: [0.66, 0.76, 1.0] },
+  { x: 236, y: 1218, a: 23, b: 17, g: 0.2, m: 0.40, c: [0.92, 0.72, 0.82] } ];
+
+// ---------- campos por célula ----------
+const novo = () => new Float32Array(NC);
+const dR = novo(), dG = novo(), dB = novo(), hR = novo(), hG = novo(), hB = novo();
+const bR = novo(), bG = novo(), bB = novo(), tmp = novo();
+const FC = COLS + 1, quinas = [0, 1, 2].map(() => new Float32Array(FC * (ROWS + 1)));
+
+// soma bilinear: a estrela divide seu brilho entre as 4 células vizinhas
+function deposita(A, G, Z, x, y, m, r, g, b, nitido){
+  let u = (x - OX) / CW - 0.5, v = (y - OY) / CH - 0.5;
+  const i = Math.floor(u), j = Math.floor(v);
+  if (i < 0 || j < 0 || i >= COLS - 1 || j >= ROWS - 1) return;
+  u -= i; v -= j;
+  if (nitido) { u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v); }
+  const k = j * COLS + i, a = (1 - u) * (1 - v) * m, c = u * (1 - v) * m, d = (1 - u) * v * m, e = u * v * m;
+  A[k] += a * r; G[k] += a * g; Z[k] += a * b;
+  A[k + 1] += c * r; G[k + 1] += c * g; Z[k + 1] += c * b;
+  A[k + COLS] += d * r; G[k + COLS] += d * g; Z[k + COLS] += d * b;
+  A[k + COLS + 1] += e * r; G[k + COLS + 1] += e * g; Z[k + COLS + 1] += e * b;
+}
+// mancha gaussiana 2D: exp(-(a dx² + 2b dx dy + c dy²)/2)
+function mancha(A, G, Z, x, y, raio, a, b, c, m, cor){
+  const i0 = Math.max(0, Math.floor((x - raio - OX) / CW)), i1 = Math.min(COLS - 1, Math.ceil((x + raio - OX) / CW));
+  const j0 = Math.max(0, Math.floor((y - raio - OY) / CH)), j1 = Math.min(ROWS - 1, Math.ceil((y + raio - OY) / CH));
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+    const dx = OX + (i + 0.5) * CW - x, dy = OY + (j + 0.5) * CH - y;
+    const e = 0.5 * (a * dx * dx + 2 * b * dx * dy + c * dy * dy);
+    if (e > 7) continue;
+    const w = m * (Math.exp(-e) - 0.000912), k = j * COLS + i;
+    A[k] += w * cor[0]; G[k] += w * cor[1]; Z[k] += w * cor[2];
+  }
+}
+const nucleo = [ // elipsoides 3D: comprimento, largura, espessura, brilho, cor
+  { a: 30, b: 23, z: 21, m: 3.4, cor: [1, 0.96, 0.84] },
+  { a: 80, b: 25, z: 22, m: 1.45, cor: [1, 0.79, 0.44] },
+  { a: 96, b: 78, z: 48, m: 0.50, cor: [1, 0.57, 0.22] } ];
+const RK = 8, kern = []; { let s = 0; for (let i = -RK; i <= RK; i++) { const v = Math.exp(-0.5 * (i / 2.9) ** 2); kern.push(v); s += v; } for (let i = 0; i < kern.length; i++) kern[i] /= s; }
+function borra(A){
+  // espalha só as células acesas; a maior parte da tela é vazia
+  tmp.fill(0);
+  for (let j = 0, q = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, q++) { const v = A[q]; if (v < 1e-5) continue;
+    const a = Math.max(-RK, -i), b = Math.min(RK, COLS - 1 - i); for (let k = a; k <= b; k++) tmp[q + k] += v * kern[k + RK]; }
+  A.fill(0);
+  for (let j = 0, q = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, q++) { const v = tmp[q]; if (v < 1e-5) continue;
+    const a = Math.max(-RK, -j), b = Math.min(RK, ROWS - 1 - j); for (let k = a; k <= b; k++) A[q + k * COLS] += v * kern[k + RK]; }
+}
+
+// ---------- um quadro ----------
+function quadro(t){
+  const T = t / DUR, w = TAU * T;
+  const incl = (55 + 3.2 * Math.sin(w)) * PI / 180, rol = (-15 + 1.8 * Math.cos(w)) * PI / 180;
+  const ci = Math.cos(incl), si = Math.sin(incl), cr = Math.cos(rol), sr = Math.sin(rol);
+  const giro = 0.35 + PI * T;                           // meia volta por loop
+  const resp = 1 + 0.07 * Math.sin(w + 0.8);
+  for (const A of [dR, dG, dB, hR, hG, hB, bR, bG, bB]) A.fill(0);
+
+  // fundo em duas profundidades, com paralaxe da câmera
+  const px0 = Math.sin(w), py0 = Math.cos(w);
+  for (const e of fundo) deposita(hR, hG, hB, e.x + e.d * px0, e.y + e.d * 0.7 * py0,
+    e.m * (1 - e.k * (0.5 + 0.5 * Math.sin(e.f * T + e.p))), e.c[0], e.c[1], e.c[2], true);
+  for (const g of longe) {
+    const an = g.g + 0.06 * Math.sin(w), c = Math.cos(an), s = Math.sin(an), A = 4 / (g.a * g.a), C = 4 / (g.b * g.b);
+    const x = g.x + 4 * px0, y = g.y + 3 * py0;
+    mancha(hR, hG, hB, x, y, g.a * 2, A * c * c + C * s * s, (A - C) * c * s, A * s * s + C * c * c, g.m, g.c);
+    deposita(hR, hG, hB, x, y, g.m * 0.7, g.c[0], g.c[1], g.c[2], false);
+  }
+
+  // estrelas do disco e do halo
+  const dens = 0.34 * S * S;                              // menor escala = mais estrelas por célula, cada uma pesa menos
+  for (let i = 0; i < nE; i++) {
+    const r = eR[i], a = eA[i] + eV[i] * T, halo = i >= nDisco;
+    let m = eM[i] * (1 - eK[i] * (0.5 + 0.5 * Math.sin(eF[i] * T + eP[i])));
+    if (!halo) m *= dens * (amostra(tBraco, r, a - giro) + 0.02);
+    const X = r * Math.cos(a), Y = r * Math.sin(a) * ci - eZ[i] * si;
+    const x = CX + S * (X * cr - Y * sr), y = CY + S * (X * sr + Y * cr);
+    if (halo) deposita(hR, hG, hB, x, y, m, eCr[i], eCg[i], eCb[i], true);
+    else deposita(dR, dG, dB, x, y, m * 2.05, eCr[i], eCg[i], eCb[i], false);
+  }
+
+  // nebulosas e aglomerados (vão também para o bloom)
+  for (const n of nos) {
+    const a = n.a + giro, X = n.r * Math.cos(a), Y = n.r * Math.sin(a) * ci;
+    const x = CX + S * (X * cr - Y * sr), y = CY + S * (X * sr + Y * cr);
+    const m = n.forca * (1 - n.k * (0.5 + 0.5 * Math.sin(n.f * T + n.p)));
+    const A = 1 / (n.tam * n.tam * S * S), C = A / (0.72 * 0.72);
+    mancha(bR, bG, bB, x, y, n.tam * S * 3.8, A * cr * cr + C * sr * sr, (A - C) * cr * sr, A * sr * sr + C * cr * cr, m, n.cor);
+  }
+
+  // núcleo: projeção exata de elipsoides gaussianos que giram com a barra
+  const cg = Math.cos(giro), sg = Math.sin(giro);
+  const nuc = nucleo.map(e => {
+    const a2 = e.a * e.a, b2 = e.b * e.b, xx = a2 * cg * cg + b2 * sg * sg, xy = (a2 - b2) * cg * sg * ci,
+          yy = (a2 * sg * sg + b2 * cg * cg) * ci * ci + e.z * e.z * si * si, D = xx * yy - xy * xy;
+    return { A: yy / D / 2, B: -xy / D, C: xx / D / 2, m: e.m * resp, r: e.cor[0], g: e.cor[1], b: e.cor[2] };
+  });
+
+  // junta tudo por célula
+  let k = 0;
+  for (let j = 0; j < ROWS; j++) {
+    const sy = (OY + (j + 0.5) * CH - CY) / S;
+    for (let i = 0; i < COLS; i++, k++) {
+      const sx = (OX + (i + 0.5) * CW - CX) / S;
+      const u = sx * cr + sy * sr, v = -sx * sr + sy * cr, Y = v / ci, r2 = u * u + Y * Y;
+      let R = 0, G = 0, Z = 0, po = 0;
+      if (r2 < 313000) {
+        const r = Math.sqrt(r2), a = Math.atan2(Y, u) - giro;
+        const br = amostra(tBraco, r, a); po = amostra(tPoeira, r, a);
+        const q0 = 1 - suave(40, 210, r), s = br * 0.27;
+        const rosa = Math.max(0, bR[k] - bG[k]);
+        const ext = (1 - 0.92 * po) / (1 + 1.6 * rosa);   // a nebulosa domina a cor onde é densa
+        R = (dR[k] + s * (0.42 + 0.58 * q0)) * ext;
+        G = (dG[k] + s * (0.62 + 0.06 * q0)) * ext;
+        Z = (dB[k] + s * (1.0 - 0.62 * q0)) * ext;
+        const ma = po * 0.17; R += ma; G += ma * 0.52; Z += ma * 0.24;
+      } else { R = dR[k]; G = dG[k]; Z = dB[k]; }
+      const en = 1 - 0.45 * po;
+      R += bR[k] * en; G += bG[k] * en; Z += bB[k] * en;
+      // a poeira do lado próximo cobre mais o núcleo que a do lado distante
+      const frente = 1 - po * (0.42 + 0.38 * suave(-45, 45, v));
+      let nr = 0, ng = 0, nb = 0;
+      if (r2 < 160000) for (let c = 0; c < 3; c++) { const e = nuc[c], x = e.A * u * u + e.B * u * v + e.C * v * v;
+        if (x < 9) { const m = e.m * (Math.exp(-x) - 0.000123); nr += m * e.r; ng += m * e.g; nb += m * e.b; } }
+      nr *= frente; ng *= frente; nb *= frente;
+      bR[k] = bR[k] * 0.80 + nr * 0.62; bG[k] = bG[k] * 0.80 + ng * 0.52; bB[k] = bB[k] * 0.80 + nb * 0.38;
+      dR[k] = R + nr + hR[k]; dG[k] = G + ng + hG[k]; dB[k] = Z + nb + hB[k];
+    }
+  }
+
+  // bloom: desfoque em baixa resolução, interpolado por pixel
+  [bR, bG, bB].forEach((A, n) => {
+    borra(A); const Q = quinas[n];
+    for (let j = 0; j <= ROWS; j++) { const a = Math.max(0, j - 1) * COLS, b = Math.min(ROWS - 1, j) * COLS;
+      for (let i = 0; i <= COLS; i++) { const c = Math.max(0, i - 1), d = Math.min(COLS - 1, i);
+        const x = (A[a + c] + A[a + d] + A[b + c] + A[b + d]) * 0.25;
+        Q[j * FC + i] = x < 0.004 ? 0 : 150 * (1 - Math.exp(-1.15 * (x - 0.004))); } }
+  });
+
+  // converte densidade em letras e pinta
+  const [QR, QG, QB] = quinas; k = 0;
+  px32.fill(0xFF000000);                                // preto puro
+  for (let j = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, k++) {
+    const R = dR[k], G = dG[k], Z = dB[k], mx = Math.max(R, G, Z, 1e-6);
+    const val = 1 - Math.exp(-1.25 * mx), pos = val * 9.85;
+    let n = pos | 0; if (n > NL - 1) n = NL - 1;
+    // perto do limiar, uma letra se dissolve na seguinte (sem degrau)
+    const f = n < NL - 1 ? suave(0.6, 1, pos - n) : 0;
+    const brilho = QR[j * FC + i] + QR[j * FC + i + 1] + QR[(j + 1) * FC + i] + QR[(j + 1) * FC + i + 1]
+                 + QB[j * FC + i] + QB[j * FC + i + 1] + QB[(j + 1) * FC + i] + QB[(j + 1) * FC + i + 1];
+    if (n === 0 && f === 0 && brilho === 0) continue;     // célula vazia
+    const M = letras[n], N = letras[Math.min(NL - 1, n + 1)];
+    const lum = 255 * (0.26 + 0.80 * Math.pow(val, 0.85)) / mx;
+    const cR = R * lum, cG = G * lum, cB = Z * lum;
+    const q0 = j * FC + i, q1 = q0 + FC;
+    const r0 = QR[q0], r1 = QR[q0 + 1], r2 = QR[q1], r3 = QR[q1 + 1];
+    const g0 = QG[q0], g1 = QG[q0 + 1], g2 = QG[q1], g3 = QG[q1 + 1];
+    const b0 = QB[q0], b1 = QB[q0 + 1], b2 = QB[q1], b3 = QB[q1 + 1];
+    const x0 = OX + i * CW, y0 = OY + j * CH;
+    for (let y = 0; y < CH; y++) {
+      const Yp = y0 + y; if (Yp < 0 || Yp >= H) continue;
+      const v = (y + 0.5) / CH;
+      const ra = r0 + (r2 - r0) * v, rb = (r1 + (r3 - r1) * v - ra) / CW;
+      const ga = g0 + (g2 - g0) * v, gb = (g1 + (g3 - g1) * v - ga) / CW;
+      const ba = b0 + (b2 - b0) * v, bb = (b1 + (b3 - b1) * v - ba) / CW;
+      let o = (Yp * W + x0) * 4, p = y * CW;
+      for (let x = 0; x < CW; x++, p++, o += 4) {
+        const Xp = x0 + x; if (Xp < 0 || Xp >= W) continue;
+        const a = M[p] * (1 - f) + N[p] * f; if (a === 0 && brilho === 0) continue;
+        const h = x + 0.5;
+        px[o] = ra + rb * h + cR * a; px[o + 1] = ga + gb * h + cG * a; px[o + 2] = ba + bb * h + cB * a;
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+// ---------- controle ----------
+let auto = true, ultimo = -1, inicio = null;
+window.desenhar = function(t){ auto = false; t = Number(t) || 0; quadro(((t % DUR) + DUR) % DUR); };
+function passo(agora){
+  if (!auto) return;
+  if (inicio === null) inicio = agora;
+  const f = Math.floor((agora - inicio) * FPS / 1000 + 1e-3) % (DUR * FPS);
+  if (f !== ultimo) { ultimo = f; quadro(f / FPS); }
+  requestAnimationFrame(passo);
+}
+for (let i = 0; i < 6; i++) quadro(i);                  // aquece o código antes de animar
+quadro(0);
+requestAnimationFrame(passo);
+})();
+</script>
+</body>
+</html>

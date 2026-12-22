@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Globo de neve ASCII</title>
+<script>
+// ============ ENQUADRAMENTO (também pela URL: ?cx=540&cy=690&s=1.1) ============
+var CENTRO_X = 540;   // centro do globo, em px
+var CENTRO_Y = 690;   // centro do globo, em px
+var ESCALA   = 1.1;   // 1.1 = globo com ~67% da largura da tela
+// =============================================================================
+</script>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center}
+  canvas{display:block;max-width:100vw;max-height:100vh}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(function(){
+'use strict';
+// #################### FORMATO: ajuste e siga ####################
+const W = 1080, H = 1350, CW = 9, CH = 10, CORPO = 12;   // tela, célula e corpo da letra, em px
+const DUR = 8, FPS = 30, SEMENTE = 1234;                  // duração do loop em s
+// ################################################################
+const COLS = Math.ceil(W / CW), ROWS = Math.ceil(H / CH), OX = -((COLS * CW - W) >> 1), OY = -((ROWS * CH - H) >> 1);
+const PI = Math.PI, TAU = PI * 2, NC = COLS * ROWS, AREA = CW * CH;
+const q = new URLSearchParams(location.search);
+const num = (k, d) => { const v = parseFloat(q.get(k)); return Number.isFinite(v) ? v : d; };
+const CX = num('cx', CENTRO_X), CY = num('cy', CENTRO_Y), S = Math.max(0.05, num('s', ESCALA));
+const tela = document.getElementById('c'); tela.width = W; tela.height = H;
+const ctx = tela.getContext('2d', { alpha: false });
+const img = ctx.createImageData(W, H), px = img.data, px32 = new Uint32Array(px.buffer);
+
+// #################### MOTOR: normalmente não precisa mexer ####################
+// ---------- utilidades determinísticas ----------
+let semente = SEMENTE;
+function rnd(){ semente = (semente + 0x6D2B79F5) | 0; let a = semente;
+  a = Math.imul(a ^ a >>> 15, a | 1); a ^= a + Math.imul(a ^ a >>> 7, a | 61);
+  return ((a ^ a >>> 14) >>> 0) / 4294967296; }
+function suave(a, b, x){ x = (x - a) / (b - a); x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); }
+const frac = x => x - Math.floor(x);
+function hash(x, y, k){ let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(k, 1274126177) | 0;
+  h = Math.imul(h ^ h >>> 13, 1274126177); return ((h ^ h >>> 16) >>> 0) / 4294967296; }
+// ruído suave, periódico em x (período inteiro P)
+function ruido(x, y, P, k){
+  const xi = Math.floor(x), yi = Math.floor(y); let u = x - xi, v = y - yi;
+  u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v);
+  const a = ((xi % P) + P) % P, b = (a + 1) % P;
+  return (hash(a, yi, k) * (1 - u) + hash(b, yi, k) * u) * (1 - v)
+       + (hash(a, yi + 1, k) * (1 - u) + hash(b, yi + 1, k) * u) * v;
+}
+
+// ---------- letras ----------
+const cv = document.createElement('canvas'); cv.width = CW; cv.height = CH;
+const cg = cv.getContext('2d', { willReadFrequently: true });
+cg.font = 'bold ' + CORPO + 'px Consolas, Menlo, "DejaVu Sans Mono", "Courier New", monospace';
+cg.textAlign = 'center'; cg.textBaseline = 'alphabetic'; cg.fillStyle = '#fff';
+function mascara(ch){
+  cg.clearRect(0, 0, CW, CH);
+  const m = cg.measureText(ch);
+  const y = ch === ' ' ? CH * 0.8 : CH / 2 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2 + (ch === '.' ? 1.5 : 0);
+  cg.fillText(ch, CW / 2, Math.round(y));
+  const d = cg.getImageData(0, 0, CW, CH).data, a = new Float32Array(AREA);
+  for (let i = 0; i < AREA; i++) a[i] = d[i * 4 + 3] / 255;
+  return a;
+}
+const letras = [...' .:-=+*#%@'].map(mascara), NL = letras.length;
+const astros = [...' .+*'].map(mascara), mista = new Float32Array(AREA);
+
+// ---------- campos por célula ----------
+const novo = () => new Float32Array(NC);
+const dR = novo(), dG = novo(), dB = novo(), sR = novo(), sG = novo(), sB = novo();   // cena; pontos de luz
+const bR = novo(), bG = novo(), bB = novo(), tmp = novo();
+const FC = COLS + 1, quinas = [0, 1, 2].map(() => new Float32Array(FC * (ROWS + 1)));
+
+// um ponto divide a sua luz entre as 4 células vizinhas (posição em sub-célula)
+function deposita(A, G, Z, x, y, m, r, g, b){
+  let u = (x - OX) / CW - 0.5, v = (y - OY) / CH - 0.5;
+  if (!(u >= 0 && v >= 0 && u < COLS - 1 && v < ROWS - 1)) return;
+  const i = u | 0, j = v | 0; u -= i; v -= j; u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v);
+  const k = j * COLS + i, a = (1 - u) * (1 - v) * m, c = u * (1 - v) * m, d = (1 - u) * v * m, e = u * v * m;
+  A[k] += a * r; G[k] += a * g; Z[k] += a * b;
+  A[k + 1] += c * r; G[k + 1] += c * g; Z[k + 1] += c * b;
+  A[k + COLS] += d * r; G[k + COLS] += d * g; Z[k + COLS] += d * b;
+  A[k + COLS + 1] += e * r; G[k + COLS + 1] += e * g; Z[k + COLS + 1] += e * b;
+}
+
+// ---------- bloom: desfoque em baixa resolução ----------
+const RK = 8, kern = []; { let s = 0; for (let i = -RK; i <= RK; i++) { const v = Math.exp(-0.5 * (i / 2.8) ** 2); kern.push(v); s += v; } for (let i = 0; i < kern.length; i++) kern[i] /= s; }
+function borra(A){
+  tmp.fill(0);
+  for (let j = 0, q = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, q++) { const v = A[q]; if (v < 1e-4) continue;
+    const a = Math.max(-RK, -i), b = Math.min(RK, COLS - 1 - i); for (let k = a; k <= b; k++) tmp[q + k] += v * kern[k + RK]; }
+  A.fill(0);
+  for (let j = 0, q = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, q++) { const v = tmp[q]; if (v < 1e-4) continue;
+    const a = Math.max(-RK, -j), b = Math.min(RK, ROWS - 1 - j); for (let k = a; k <= b; k++) A[q + k * COLS] += v * kern[k + RK]; }
+}
+function brilhar(ganho){                                 // leva o bloom para os cantos das células
+  for (let n = 0; n < 3; n++) { const A = n === 0 ? bR : n === 1 ? bG : bB, Q = quinas[n]; borra(A);
+    for (let j = 0; j <= ROWS; j++) { const a = Math.max(0, j - 1) * COLS, b = Math.min(ROWS - 1, j) * COLS;
+      for (let i = 0; i <= COLS; i++) { const c = Math.max(0, i - 1), d = Math.min(COLS - 1, i), x = (A[a + c] + A[a + d] + A[b + c] + A[b + d]) * 0.25;
+        Q[j * FC + i] = x < 0.004 ? 0 : ganho * (1 - Math.exp(0.004 - x)); } } }
+}
+
+// ---------- converte luz em letras e pinta; devolve quantas letras há na tela ----------
+function pinta(){
+  const QR = quinas[0], QG = quinas[1], QB = quinas[2]; let k = 0, total = 0;
+  px32.fill(0xFF000000);
+  for (let j = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, k++) {
+    const ms = Math.max(sR[k], sG[k], sB[k]), R = dR[k] + sR[k], G = dG[k] + sG[k], Z = dB[k] + sB[k], mx = Math.max(R, G, Z, 1e-6);
+    const q0 = j * FC + i, q1 = q0 + FC;
+    const r0 = QR[q0], r1 = QR[q0 + 1], r2 = QR[q1], r3 = QR[q1 + 1], g0 = QG[q0], g1 = QG[q0 + 1], g2 = QG[q1], g3 = QG[q1 + 1];
+    const b0 = QB[q0], b1 = QB[q0 + 1], b2 = QB[q1], b3 = QB[q1 + 1];
+    const val = 1 - Math.exp(-1.25 * mx), pos = val * 9.85;
+    let n = pos | 0; if (n > NL - 1) n = NL - 1;
+    const f = n < NL - 1 ? suave(0.6, 1, pos - n) : 0, vazia = n === 0 && f === 0;
+    if (!vazia) total++;
+    const escura = r0 + r1 + r2 + r3 + g0 + g1 + g2 + g3 + b0 + b1 + b2 + b3 < 0.4;     // sem bloom visível
+    if (vazia && escura) continue;
+    // cada célula é uma letra; perto do limiar ela se dissolve na seguinte
+    let mk = letras[n];
+    const est = suave(0.45, 0.70, ms / mx);
+    if (est > 0) {                                       // pontos de luz usam só . + *
+      const e = Math.min(2.999, 0.3 + val * 7.2), h = e | 0, g = suave(0.65, 1, e - h), a0 = 1 - est, M = letras[n], N = letras[Math.min(NL - 1, n + 1)], P = astros[h], Q = astros[h + 1];
+      for (let p = 0; p < AREA; p++) mista[p] = (M[p] * (1 - f) + N[p] * f) * a0 + (P[p] * (1 - g) + Q[p] * g) * est;
+      mk = mista;
+    } else if (f > 0) { const M = letras[n], N = letras[n + 1]; for (let p = 0; p < AREA; p++) mista[p] = M[p] * (1 - f) + N[p] * f; mk = mista; }
+    const lum = 255 * (0.24 + 0.82 * Math.pow(val, 0.85)) / mx, cR = R * lum, cG = G * lum, cB = Z * lum;
+    const x0 = OX + i * CW, y0 = OY + j * CH, xa = x0 < 0 ? -x0 : 0, xb = x0 + CW > W ? W - x0 : CW;
+    for (let y = 0; y < CH; y++) {
+      const Yp = y0 + y; if (Yp < 0 || Yp >= H) continue;
+      if (escura) { let o = (Yp * W + x0 + xa) * 4, p = y * CW + xa; for (let x = xa; x < xb; x++, p++, o += 4) { const a = mk[p]; if (a > 0) { px[o] = cR * a; px[o + 1] = cG * a; px[o + 2] = cB * a; } } continue; }
+      const v = (y + 0.5) / CH;
+      let ra = r0 + (r2 - r0) * v, ga = g0 + (g2 - g0) * v, ba = b0 + (b2 - b0) * v;
+      const rb = (r1 + (r3 - r1) * v - ra) / CW, gb = (g1 + (g3 - g1) * v - ga) / CW, bb = (b1 + (b3 - b1) * v - ba) / CW;
+      ra += rb * (xa + 0.5); ga += gb * (xa + 0.5); ba += bb * (xa + 0.5);
+      let o = Yp * W + x0 + xa, p = y * CW + xa;            // um pixel por escrita (ABGR)
+      if (vazia) for (let x = xa; x < xb; x++, o++) { px32[o] = 0xFF000000 | (ba + 0.5) << 16 | (ga + 0.5) << 8 | (ra + 0.5); ra += rb; ga += gb; ba += bb; }
+      else for (let x = xa; x < xb; x++, p++, o++) { const a = mk[p]; let r = ra + cR * a + 0.5, g = ga + cG * a + 0.5, b = ba + cB * a + 0.5;
+        if (r > 255) r = 255; if (g > 255) g = 255; if (b > 255) b = 255;
+        px32[o] = 0xFF000000 | b << 16 | g << 8 | r; ra += rb; ga += gb; ba += bb; }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return total;
+}
+
+// #################### CENA: globo de neve numa noite de Natal ####################
+/* Protagonista: o globo, com a árvore acesa, um boneco de neve e presentes. Em volta: cordão de luzes, neve, pinheiros
+   e lua. Ao fundo, uma vez por loop, o Papai Noel cruza o céu e passa na frente da lua.
+   LOOP: a árvore é um quarto repetido 4 vezes e gira um quarto de volta: cada galho, bola e luz chega ao lugar do gêmeo.
+   As luzes piscam em ciclos de n + k/4, com a fase deslocada em cada quarto, e por isso também chegam ao mesmo brilho. */
+const RG = 330, CHAO = 196, LUAX = 842, LUAY = 262, LUAR = 80;   // globo; altura da neve dentro dele; lua
+const px_ = x => CX + S * x, py_ = y => CY + S * y;
+const brilhoEm = (x, y, m, r, g, b) => deposita(dR, dG, dB, x, y, m, r, g, b);
+
+// ---------- composição ----------
+let cR = 0, cG = 0, cB = 0;
+function tapa(k, c, r, g, b){ const l = 1 - c; dR[k] = dR[k] * l + r; dG[k] = dG[k] * l + g; dB[k] = dB[k] * l + b; sR[k] *= l; sG[k] *= l; sB[k] *= l; }
+function area(x0, y0, x1, y1, cor){                       // 9 amostras por célula; cor(x, y) devolve a opacidade e preenche cR, cG, cB
+  const i0 = Math.max(0, Math.floor((x0 - OX) / CW)), i1 = Math.min(COLS - 1, Math.floor((x1 - OX) / CW)), j0 = Math.max(0, Math.floor((y0 - OY) / CH)), j1 = Math.min(ROWS - 1, Math.floor((y1 - OY) / CH));
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { let r = 0, g = 0, b = 0, c = 0;
+    for (let n = 0; n < 9; n++) { const a = cor(OX + (i + (n % 3 + 0.5) / 3) * CW, OY + (j + ((n / 3 | 0) + 0.5) / 3) * CH); if (a <= 0) continue; r += cR * a; g += cG * a; b += cB * a; c += a; }
+    if (c > 0) tapa(j * COLS + i, c / 9, r / 9, g / 9, b / 9); }
+}
+function esfera(x0, y0, R, cor){ area(x0 - R, y0 - R, x0 + R, y0 + R, (X, Y) => { const x = (X - x0) / R, y = (Y - y0) / R, d = x * x + y * y; if (d >= 1) return 0; cor(x, y, Math.sqrt(1 - d)); return Math.min(1, (1 - Math.sqrt(d)) * R / 3 + 0.35); }); }
+// sólidos feitos de pontos: somam cor e cobertura numa camada à parte
+const qR = novo(), qG = novo(), qB = novo(), qW = novo();
+function solido(x, y, w, r, g, b){ let u = (x - OX) / CW - 0.5, v = (y - OY) / CH - 0.5; if (!(u >= 0 && v >= 0 && u < COLS - 1 && v < ROWS - 1)) return; const i = u | 0, j = v | 0; u -= i; v -= j; const k = j * COLS + i, d = u * v * w, c = v * w - d, e = u * w - d, a = w - c - d - e;
+  qW[k] += a; qR[k] += a * r; qG[k] += a * g; qB[k] += a * b; qW[k + 1] += e; qR[k + 1] += e * r; qG[k + 1] += e * g; qB[k + 1] += e * b; qW[k + COLS] += c; qR[k + COLS] += c * r; qG[k + COLS] += c * g; qB[k + COLS] += c * b; qW[k + COLS + 1] += d; qR[k + COLS + 1] += d * r; qG[k + COLS + 1] += d * g; qB[k + COLS + 1] += d * b; }
+function assenta(){ for (let k = 0; k < NC; k++) { const w = qW[k]; if (w === 0) continue; const c = Math.min(1, w * 1.1), f = c / w; tapa(k, c, qR[k] * f, qG[k] * f, qB[k] * f); qW[k] = qR[k] = qG[k] = qB[k] = 0; } }
+
+// ---------- céu, lua e chão ----------
+const estrelas = []; for (let i = 0; i < 330; i++) estrelas.push({ x: rnd() * W, y: rnd() * 930, m: 0.06 + 0.55 * Math.pow(rnd(), 4), n: 1 + (rnd() * 3 | 0), f: rnd() * TAU });
+const pinheiros = []; for (let i = 0; i < 17; i++) { const x = i / 16 * 1160 - 40 + 30 * (rnd() - 0.5), l = Math.abs(x - 540) / 540; pinheiros.push({ x, h: 70 + 170 * Math.pow(l, 1.6) * (0.75 + 0.5 * rnd()), t: rnd() }); }
+const topoNeve = x => 1080 - 34 * Math.pow((x - 540) / 540, 2) + 7 * Math.sin(x * 0.011 + 1) + 4 * Math.sin(x * 0.027);
+const chaoL = novo(), chaoC = novo();
+for (let j = 0, k = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, k++) { const x = OX + (i + 0.5) * CW, y = OY + (j + 0.5) * CH, t = topoNeve(x), c = suave(t - 7, t + 7, y); chaoC[k] = c; const sombra = 1 - 0.75 * Math.exp(-Math.pow((x - 540) / 330, 4) - Math.pow((y - py_(456)) / 28, 2)); chaoL[k] = c * (0.13 + 0.42 * Math.exp(-(y - t) / 40)) * (0.78 + 0.45 * ruido(x * 0.012, y * 0.05, 64, 11)) * sombra * (1 - 0.6 * suave(1180, 1345, y)); }
+function ceu(T){
+  for (const e of estrelas) deposita(sR, sG, sB, e.x + 5 * Math.sin(TAU * T + e.f), e.y + 3 * Math.cos(TAU * T + e.f), e.m * (0.62 + 0.38 * Math.sin(TAU * e.n * T + e.f)), 0.78, 0.88, 1);
+  esfera(LUAX, LUAY, LUAR, (x, y, z) => { const m = suave(0.36, 0.66, ruido(x * 2.2 + 9, y * 2.2 + 9, 64, 21)) * 0.6 + 0.4 * ruido(x * 6 + 20, y * 6 + 20, 64, 22), e = (0.95 + 0.35 * z) * (0.62 + 0.55 * m); cR = e * 1.0; cG = e * 0.96; cB = e * 0.82; });
+}
+function paisagem(T, luz){
+  for (const p of pinheiros) { const y0 = topoNeve(p.x) + 8, w = p.h * 0.30, bal = 2.5 * Math.sin(TAU * T + p.t * 9);
+    area(p.x - w - 4, y0 - p.h - 4, p.x + w + 4, y0, (X, Y) => { const v = (Y - (y0 - p.h)) / p.h; if (v <= 0 || v > 1) return 0; const x = X - p.x - bal * (1 - v), fr = frac(v * 5), l = w * (0.10 + 0.90 * v) * (0.58 + 0.42 * fr), a = (l - Math.abs(x)) / 4 + 0.5; if (a <= 0) return 0; const n = suave(0.35, 0, fr) * suave(0.1, 0.2, v), d = 0.5 + 0.5 * x / (l + 1), e = 0.10 + 0.10 * d; cR = e * 0.30 + n * 0.20; cG = e * 0.80 + n * 0.28; cB = e * 0.85 + n * 0.42; return Math.min(1, a); }); }
+  for (let k = 0; k < NC; k++) { const c = chaoC[k]; if (c <= 0) continue; const e = chaoL[k], i = k % COLS, j = k / COLS | 0, x = (OX + i * CW - 540) / 430, y = (OY + j * CH - py_(456)) / 125, q = Math.exp(-x * x * 1.4 - y * y) * 0.34 * luz * c; tapa(k, c, e * 0.62 + q * 0.95, e * 0.84 + q * 0.62, e * 1.28 + q * 0.34); }
+}
+
+// ---------- o segredo: trenó, duas renas e Papai Noel ----------
+const treno = [];
+{ const c = document.createElement('canvas'); c.width = 340; c.height = 140; const g = c.getContext('2d', { willReadFrequently: true }); g.lineCap = g.lineJoin = 'round';
+  const traco = (cor, l, ...p) => { g.strokeStyle = cor; g.lineWidth = l; g.beginPath(); g.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]); g.stroke(); }, bola = (cor, x, y, a, b, r) => { g.fillStyle = cor; g.beginPath(); g.ellipse(x, y, a, b || a, r || 0, 0, TAU); g.fill(); };
+  traco('#c8a050', 3, 118, 62, 180, 66, 262, 60);                                                   // rédeas
+  bola('#8a6238', 34, 50, 25, 24); traco('#8a6238', 8, 28, 28, 38, 24);                              // saco
+  g.fillStyle = '#d02828'; g.beginPath(); g.moveTo(6, 58); g.quadraticCurveTo(14, 96, 40, 98); g.lineTo(98, 98); g.quadraticCurveTo(124, 94, 122, 62); g.quadraticCurveTo(108, 82, 88, 74); g.lineTo(30, 74); g.closePath(); g.fill();   // trenó
+  traco('#e8c060', 5, 14, 112, 112, 112, 128, 104, 131, 94); traco('#e8c060', 4, 40, 98, 40, 112); traco('#e8c060', 4, 92, 98, 92, 112);
+  bola('#e03030', 76, 58, 19, 21); traco('#e03030', 10, 82, 54, 104, 60); bola('#f8f0f0', 86, 42, 10, 11); bola('#e0a080', 88, 34, 8, 7); g.fillStyle = '#e03030'; g.beginPath(); g.moveTo(76, 31); g.lineTo(98, 29); g.lineTo(76, 10); g.closePath(); g.fill(); traco('#f8f0f0', 5, 76, 31, 97, 29); bola('#f8f0f0', 72, 12, 5);
+  for (const x of [168, 250]) { const y = x === 168 ? 70 : 64; bola('#c08850', x, y, 28, 12); traco('#c08850', 11, x + 20, y - 4, x + 34, y - 24); bola('#cc9660', x + 41, y - 28, 12, 7, 0.25); traco('#c08850', 5, x - 27, y - 5, x - 34, y - 11); traco('#e0b888', 4.5, x + 33, y - 34, x + 26, y - 52, x + 32, y - 60); traco('#e0b888', 4.5, x + 28, y - 46, x + 18, y - 52); traco('#e0b888', 4.5, x + 36, y - 34, x + 42, y - 54); traco('#e0b888', 4.5, x + 40, y - 46, x + 50, y - 52); }
+  const d = g.getImageData(0, 0, 340, 140).data; for (let y = 1; y < 140; y += 3) for (let x = 1; x < 340; x += 3) { const o = (y * 340 + x) * 4; if (d[o + 3] > 40) treno.push(x - 170, y - 70, d[o + 3] / 255, Math.pow(d[o] / 255, 1.5), Math.pow(d[o + 1] / 255, 1.5), Math.pow(d[o + 2] / 255, 1.5)); } }
+function noel(T){
+  const l = frac(T + 0.12), E = 1.06, x0 = -230 + 1540 * l, arco = Math.sin(PI * l), y0 = 268 - 40 * arco + 26 * (1 - l) + 5 * Math.sin(TAU * 3 * T), a = -0.13 * Math.cos(PI * l), c = Math.cos(a) * E, s = Math.sin(a) * E, w = 9 * E * E / AREA;
+  const poe = (x, y, m, r, g, b) => solido(x0 + x * c - y * s, y0 + x * s + y * c, m * w, r * 1.4 + 0.03, g * 1.4 + 0.025, b * 1.4 + 0.03);
+  for (let i = 0; i < treno.length; i += 6) poe(treno[i], treno[i + 1], treno[i + 2], treno[i + 3], treno[i + 4], treno[i + 5]);
+  for (let n = 0; n < 2; n++) for (let p = 0; p < 4; p++) { const bx = (n ? 80 : -2) + (p < 2 ? 17 : -19), by = n ? 2 : 8, f = TAU * 9 * T + (p < 2 ? 0 : 2.3) + (p % 2) * 0.7 + n * 1.2, a1 = PI / 2 - 0.75 * Math.sin(f), a2 = a1 + (p < 2 ? -0.5 : 0.5) - 0.55 * Math.sin(f - 1.1);   // galope
+    for (let q = 0; q < 12; q++) { const u = Math.min(q, 6) * 2.6, v = Math.max(0, q - 6) * 2.8; poe(bx + u * Math.cos(a1) + v * Math.cos(a2), by + u * Math.sin(a1) + v * Math.sin(a2), 2.2, 0.55, 0.33, 0.17); } }
+  assenta();
+  const nx = x0 + 132 * c + 30 * s, ny = y0 + 132 * s - 30 * c, p = 1 + 0.3 * Math.sin(TAU * 6 * T); brilhoEm(nx, ny, 1.5 * p, 1.4, 0.10, 0.08); bR[(Math.max(0, Math.min(ROWS - 1, (ny - OY) / CH | 0))) * COLS + Math.max(0, Math.min(COLS - 1, (nx - OX) / CW | 0))] += nx > 0 && nx < W ? 2.2 * p : 0;   // o nariz vermelho
+  for (let i = 0; i < 80; i++) { const q = i / 80, h = hash(i, 7, 3), k = hash(i, 9, 4), d = 150 + 330 * q; deposita(sR, sG, sB, x0 - d * Math.cos(a) , y0 + 24 - d * Math.sin(a) * 0.6 + (h - 0.5) * (14 + 50 * q) + 34 * q * q, 0.75 * (1 - q) * (1 - q) * (0.55 + 0.45 * Math.sin(TAU * (4 * T + k))), 1, 0.82, 0.45); }
+}
+
+// ---------- árvore: um quarto, repetido 4 vezes ----------
+const ALTO = -226, NCAM = 8, GX = [], VERDES = [[0.10, 0.66, 0.22], [0.16, 0.82, 0.26], [0.06, 0.52, 0.26], [0.30, 0.88, 0.28]];   // cada ponto: raio, altura, ângulo, luz, r, g, b
+const camY = l => ALTO + 44 + (CHAO - 26 - ALTO - 44) * Math.pow(l / (NCAM - 1), 0.93), camR = l => 34 + 132 * Math.pow(l / (NCAM - 1), 0.92);
+for (let l = 0; l < NCAM; l++) { const n = 2 + (l > 1) + (l > 3) + (l > 5), R = camR(l), g0 = rnd() * TAU; for (let b = 0; b < n; b++) { const az = g0 + (b + 0.25 * (rnd() - 0.5)) / n * TAU / 4, L = R * (0.90 + 0.14 * rnd()), np = Math.round(34 + R * 0.62);
+  for (let i = 0; i < np; i++) { const s = Math.pow(rnd(), 0.60), u = rnd() + rnd() - 1, pt = Math.pow(s, 1.9), c = VERDES[rnd() * 4 | 0], neve = s > 0.70 && rnd() < 0.34 ? 1 : 0; GX.push(L * s * (1 - 0.10 * Math.abs(u)), camY(l) - R * 0.44 * Math.pow(1 - s, 1.25) + (2 + 8 * rnd()) - neve * 5, az + u * (0.16 + 0.24 * s) * 1.25, (0.03 + 0.97 * pt) * (0.45 + 0.85 * rnd()) * (0.70 + 0.45 * neve), c[0] + 0.62 * neve + 0.10 * pt, c[1] + 0.30 * neve, c[2] + 0.70 * neve); } } }
+const cone = y => 12 + 158 * Math.pow(Math.max(0, (y - ALTO) / (CHAO - ALTO)), 0.95), CORES = [[1.25, 0.16, 0.12], [1.2, 0.74, 0.16], [0.18, 1.15, 0.34], [0.25, 0.55, 1.3], [1.2, 0.26, 0.95]];
+const luzes = []; for (let i = 0; i < 21; i++) { const u = Math.pow((i + 0.6) / 21, 0.72); luzes.push({ y: ALTO + 40 + (CHAO - ALTO - 62) * u, a: i * 2.4, c: CORES[i % 5], n: 1 + i % 3, k: 1 + i % 3, f: rnd() * TAU }); }
+const bolas = []; for (let i = 0; i < 8; i++) { const u = Math.pow((i + 1) / 8.6, 0.75); bolas.push({ y: ALTO + 66 + (CHAO - ALTO - 92) * u, a: i * 2.4 + 0.9, r: 7.5 + 4.5 * u, c: i % 2 ? [1.3, 0.80, 0.18] : [1.35, 0.08, 0.10] }); }
+const INC = 0.17;                                         // a câmera olha um pouco de cima
+function arvore(T){
+  const giro = TAU / 4 * T, C = [], N = []; for (let q = 0; q < 4; q++) { C.push(Math.cos(giro + q * PI / 2)); N.push(Math.sin(giro + q * PI / 2)); }
+  for (let j = 0; j < 90; j++) for (let i = -2; i <= 2; i++) brilhoEm(px_(i * 4.2), py_(CHAO - 34 + j * 0.42), 0.055 * S * S * (i < 0 ? 1.5 : 0.8), 0.85, 0.42, 0.16);
+  for (let i = 0; i < GX.length; i += 7) { const r = GX[i], ca = Math.cos(GX[i + 2]), sa = Math.sin(GX[i + 2]), y = GX[i + 1], m = GX[i + 3] * S * S * 0.34; for (let q = 0; q < 4; q++) { const c = ca * C[q] - sa * N[q], z = sa * C[q] + ca * N[q]; brilhoEm(px_(r * c), py_(y + r * z * INC), m * (0.05 + 0.95 * suave(-0.35, 0.85, z)) * (1 - 0.32 * c), GX[i + 4], GX[i + 5], GX[i + 6]); } }
+  for (const o of bolas) for (let q = 0; q < 4; q++) { const a = o.a + giro + q * PI / 2, z = Math.sin(a), R = cone(o.y) * 0.93; if (z < 0.05) continue; const v = suave(0.05, 0.35, z), x0 = px_(R * Math.cos(a)), y0 = py_(o.y + R * z * INC + 7); area(x0 - o.r * S, y0 - o.r * S, x0 + o.r * S, y0 + o.r * S, (X, Y) => { const x = (X - x0) / o.r / S, y = (Y - y0) / o.r / S, d = x * x + y * y; if (d > 1) return 0; const e = 0.30 + 0.95 * Math.max(0, -0.45 * x - 0.55 * y + 0.7 * Math.sqrt(1 - d)), h = 1.2 * Math.exp(-((x + 0.35) ** 2 + (y + 0.4) ** 2) * 9); cR = o.c[0] * e + h; cG = o.c[1] * e + h; cB = o.c[2] * e + h; return v; }); }
+  for (const o of luzes) for (let q = 0; q < 4; q++) { const a = o.a + giro + q * PI / 2, z = Math.sin(a), R = cone(o.y) * 1.02, p = 0.5 + 0.5 * Math.sin(TAU * (o.n + o.k / 4) * T + o.f + TAU * o.k / 4 * q), m = (0.30 + 1.5 * p * p) * suave(-0.15, 0.3, z), x = px_(R * Math.cos(a)), y = py_(o.y + R * z * INC); if (m < 0.01) continue;
+    brilhoEm(x, y, 2.1 * m, o.c[0] + 0.15, o.c[1] + 0.15, o.c[2] + 0.15); for (let i = 0; i < 4; i++) brilhoEm(x + (i === 0 ? 6 : i === 1 ? -6 : 0), y + (i === 2 ? 7 : i === 3 ? -7 : 0), 0.42 * m, o.c[0], o.c[1], o.c[2]); deposita(bR, bG, bB, x, y, 2.4 * m, o.c[0], o.c[1], o.c[2]); }
+  // estrela do topo
+  const x0 = px_(0), y0 = py_(ALTO - 4), E = 27 * S, p = 1 + 0.14 * Math.sin(TAU * 2 * T); area(x0 - E, y0 - E, x0 + E, y0 + E, (X, Y) => { const x = X - x0, y = Y - y0, a = Math.atan2(x, -y) / TAU * 5, s = Math.abs(frac(a + 0.5) - 0.5) * 2, r = Math.hypot(x, y) / E, b = 1 - 0.56 * Math.pow(s, 0.75); if (r > b) return 0; const e = (frac(a + 0.5) < 0.5 ? 1.15 : 0.75) * p; cR = 2.0 * e; cG = 1.55 * e; cB = 0.62 * e; return Math.min(1, (b - r) * E / 3 + 0.4); });
+  for (let r = 0; r < 8; r++) { const a = r * PI / 4 + 0.05 * Math.sin(TAU * T), L = (r % 2 ? 34 : 64) * p * S; for (let i = 0; i < 20; i++) { const f = i / 20; brilhoEm(x0 + (E * 0.8 + L * f) * Math.cos(a), y0 + (E * 0.8 + L * f) * Math.sin(a), 0.16 * (1 - f) * (1 - f), 1, 0.80, 0.40); } } bR[(y0 / CH | 0) * COLS + (x0 / CW | 0)] += 5 * p; bG[(y0 / CH | 0) * COLS + (x0 / CW | 0)] += 3.6 * p; bB[(y0 / CH | 0) * COLS + (x0 / CW | 0)] += 1.4 * p;
+}
+
+// ---------- dentro do globo ----------
+const monte = x => CHAO - 20 * Math.exp(-Math.pow(x / 170, 2)) + 9 * Math.sin(x * 0.021 + 2);
+function interior(T, luz){                                // vidro de trás: escurece o fundo e clareia para baixo
+  const x0 = px_(0), y0 = py_(0), R = RG * S;
+  area(x0 - R, y0 - R, x0 + R, y0 + R, (X, Y) => { const x = (X - x0) / R, y = (Y - y0) / R, d = Math.sqrt(x * x + y * y); if (d >= 1) return 0; const u = x * RG, v = y * RG, t = monte(u), n = suave(t - 4, t + 4, v), e = 0.035 + 0.085 * suave(-0.4, 0.9, y) + 0.05 * Math.exp(-(x * x * 5 + Math.pow(y - 0.1, 2) * 3)) * luz;
+    const q = n > 0 ? Math.exp(-Math.pow(u / 150, 2)) * luz : 0, s = n <= 0 ? 0 : (0.72 + 0.62 * Math.exp(-(v - t) / 26)) * (1 - 0.40 * d * d) * (0.85 + 0.3 * ruido(u * 0.03 + 20, v * 0.06 + 20, 64, 31)) * (1 - 0.45 * Math.exp(-Math.pow(u / 120, 2) - Math.pow((v - t - 14) / 12, 2)));
+    cR = (1 - n) * e * 0.42 + n * s * (0.70 + 0.55 * q); cG = (1 - n) * e * 0.80 + n * s * (0.88 + 0.12 * q); cB = (1 - n) * e * 1.55 + n * s * 1.18; return Math.min(1, (1 - d) * R / 4 + 0.4) * (0.90 + 0.1 * n); });
+}
+function boneco(T){
+  const bx = 204, bal = 2 * Math.sin(TAU * T), corpo = (x, y, z) => { const e = 0.14 + 1.35 * Math.max(0, -0.55 * x - 0.45 * y + 0.70 * z); cR = e * 1.10 + 0.10; cG = e * 1.03 + 0.12; cB = e * 1.02 + 0.20; };
+  esfera(px_(bx), py_(CHAO - 24), 45 * S, corpo); esfera(px_(bx + bal * 0.5), py_(CHAO - 84), 33 * S, corpo);
+  esfera(px_(bx + bal), py_(CHAO - 130), 25 * S, (x, y, z) => { corpo(x, y, z); const o = Math.max(Math.exp(-((x + 0.52) ** 2 + (y + 0.12) ** 2) * 60), Math.exp(-((x - 0.12) ** 2 + (y + 0.12) ** 2) * 60)); cR *= 1 - o; cG *= 1 - o; cB *= 1 - o; });
+  const pt = (x, y, r, g, b, w) => solido(px_(bx + bal + x), py_(CHAO - 130 + y), (w || 1) * 9 * S * S / AREA, r, g, b);
+  for (let i = 0; i < 9; i++) for (let k = -1; k <= 1; k++) if (Math.abs(k) * 3 < 5 - i * 0.5) pt(-8 - i * 3, 4 + k * 3 * (1 - i / 10), 1.5, 0.55, 0.08);       // cenoura
+  for (let y = -30; y <= -16; y += 3) for (let x = -34; x <= 34; x += 3) if (y > -21 ? Math.abs(x) < 32 : Math.abs(x) < 20) pt(x, y, 0.10, 0.10, 0.14); for (let y = -56; y < -30; y += 3) for (let x = -19; x <= 19; x += 3) { const f = y > -36; pt(x, y, f ? 1.2 : 0.12, f ? 0.12 : 0.12, f ? 0.12 : 0.17); }   // cartola
+  for (let x = -27; x <= 27; x += 3) for (let y = 20; y <= 31; y += 3) pt(x, y + 4 * (1 - x * x / 700), 1.15, 0.10, 0.12); for (let y = 30; y < 62; y += 3) for (let x = -19; x <= -8; x += 3) pt(x + 2 * Math.sin(TAU * 2 * T - y * 0.08), y, 1.0, 0.08, 0.10);   // cachecol
+  for (let n = 0; n < 3; n++) for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) pt(-9 + x * 3, 40 + 24 * n + y * 3, 0.05, 0.05, 0.07, 1.2);
+  assenta();
+}
+function presentes(){
+  for (const [x, y, w, h, c, f] of [[-226, CHAO + 4, 56, 46, [0.16, 0.42, 1.2], [1.1, 1.1, 1.2]], [-168, CHAO + 18, 66, 54, [1.2, 0.10, 0.14], [1.25, 0.85, 0.24]], [-112, CHAO + 26, 44, 36, [0.12, 0.80, 0.34], [1.2, 0.18, 0.18]]]) {
+    const pt = (u, v, k, e) => solido(px_(x + u), py_(y + v), 9 * S * S / AREA, k[0] * e, k[1] * e, k[2] * e);
+    for (let v = 0; v > -h; v -= 3) for (let u = -w / 2; u < w / 2; u += 3) { const t = Math.abs(u) < 6; pt(u, v, t ? f : c, (t ? 1.0 : 0.62) * (0.62 + 0.5 * -v / h) * (0.80 + 0.3 * (u / w + 0.5))); }
+    for (let v = 0; v > -12; v -= 3) for (let u = -w / 2; u < w / 2; u += 3) pt(u - v * 0.6, -h + v, Math.abs(u) < 6 ? f : c, 1.12);
+    for (let l = -1; l <= 1; l += 2) for (let u = 0; u < 21; u += 3) for (let v = -9; v <= 9; v += 3) if (Math.abs(v) < 9 * Math.sin(PI * Math.pow(u / 21, 0.8)) + 1) pt(5 + l * u, -h - 17 + v - u * 0.2, f, 0.75 + 0.4 * (-v / 9)); }
+  assenta();
+}
+const flocos = []; for (let i = 0; i < 250; i++) flocos.push({ f: rnd(), a: rnd() * TAU, r: Math.sqrt(rnd()), n: rnd() < 0.5 ? 1 : 2, w: 1 + (rnd() * 2 | 0), m: 0.30 + 0.95 * Math.pow(rnd(), 1.6), g: rnd() * TAU });
+function neveDentro(T){                                   // cai em redemoinho; cada floco nasce e some invisível
+  for (const p of flocos) { const l = frac(T * p.n + p.f), y = -0.90 * RG + (CHAO + 0.90 * RG) * l, R = Math.sqrt(Math.max(0, RG * RG * 0.93 - y * y)) * p.r, a = p.a + TAU * p.w * T + 2.2 * Math.sin(PI * l), z = Math.sin(a), v = Math.pow(Math.sin(PI * l), 0.8) * (0.42 + 0.58 * suave(-1, 1, z));
+    deposita(sR, sG, sB, px_(R * Math.cos(a) + 9 * Math.sin(TAU * 2 * l + p.g)), py_(y + R * z * 0.13), p.m * v, 0.95, 1, 1.08); }
+}
+const vR = novo(), vG = novo(), vB = novo();
+{                                                         // só soma luz: aro, janela refletida e reflexo da base; calculado uma vez
+  const x0 = px_(0), y0 = py_(0), R = RG * S, i0 = Math.max(0, Math.floor((x0 - R - OX) / CW)), i1 = Math.min(COLS - 1, Math.ceil((x0 + R - OX) / CW)), j0 = Math.max(0, Math.floor((y0 - R - OY) / CH)), j1 = Math.min(ROWS - 1, Math.ceil((y0 + R - OY) / CH));
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { let e = 0, q = 0; for (let n = 0; n < 4; n++) { const x = (OX + (i + 0.25 + 0.5 * (n & 1)) * CW - x0) / R, y = (OY + (j + 0.25 + 0.5 * (n >> 1)) * CH - y0) / R, d = Math.sqrt(x * x + y * y); if (d >= 1) continue; const a = Math.atan2(y, x), aro = Math.pow(d, 16);
+      e += aro * (0.30 + 0.62 * Math.pow(Math.max(0, Math.cos(a + 2.35)), 2) + 0.34 * Math.pow(Math.max(0, Math.cos(a - 0.75)), 3)) + 0.62 * Math.exp(-Math.pow((d - 0.86) / 0.030, 2)) * suave(0.50, 0.18, Math.abs(a + 2.42)) + 0.30 * Math.exp(-Math.pow((d - 0.78) / 0.022, 2)) * suave(0.26, 0.08, Math.abs(a + 2.30)); q += 0.22 * Math.exp(-Math.pow((d - 0.90) / 0.035, 2)) * suave(0.55, 0.1, Math.abs(a - 0.85)); }
+    const k = j * COLS + i; vR[k] = (e * 0.66 + q) / 4; vG[k] = (e * 0.88 + q * 0.7) / 4; vB[k] = (e * 1.12 + q * 0.4) / 4; }
+}
+// ---------- base de madeira com filetes dourados ----------
+function base(luz){
+  const perfil = y => y < 268 ? 0 : y < 292 ? 226 + 14 * Math.sin((y - 268) / 24 * PI) : y < 386 ? 214 + 44 * Math.pow((y - 292) / 94, 1.7) : y < 424 ? 272 + 10 * Math.sin((y - 386) / 38 * PI) : 0;
+  area(px_(-290), py_(262), px_(290), py_(466), (X, Y) => { const x = (X - CX) / S, yy = (Y - CY) / S, y = yy - 34 * Math.sqrt(Math.max(0, 1 - Math.pow(x / 285, 2))) + 6, r = perfil(y); if (r <= 0 || Math.abs(x) >= r) return 0;   // a curva da borda dá o volume
+    const n = x / r, z = Math.sqrt(1 - n * n), dif = Math.max(0.16, -0.30 * n + 0.90 * z), br = Math.pow(Math.max(0, -0.42 * n + 0.907 * z), 40), ouro = y < 292 || y > 412 || Math.abs(y - 390) < 4, veio = 0.75 + 0.5 * ruido(n * 5 + 20, y * 0.16 + Math.sin(n * 7) * 0.6 + 20, 64, 41);
+    if (ouro) { const f = 0.5 + 0.5 * Math.sin(y * 0.26 + 1), e = 0.10 + 1.0 * dif * dif * (0.45 + 0.75 * f) + 1.3 * br; cR = e * 1.35; cG = e * 0.92; cB = e * 0.30 + br * 0.4; } else { const e = (0.07 + 0.58 * dif * dif) * veio + 0.40 * br; cR = e * 1.10 + 0.05 * luz; cG = e * 0.34 + br * 0.15; cB = e * 0.20 + br * 0.1; } return Math.min(1, (r - Math.abs(x)) / 3 + 0.3); });
+}
+
+// ---------- cordão de luzes e neve de fora ----------
+const FIOS = [[-30, 34, 560, 26, 118, 8, 0], [530, 24, 1115, 40, 104, 8, 3]];
+function cordao(T){
+  for (const [x0, y0, x1, y1, q, n, d] of FIOS) { const p = (u, o) => { const b = 6 * Math.sin(TAU * T + d) * Math.sin(PI * u); return [x0 + (x1 - x0) * u + b, y0 + (y1 - y0) * u + 4 * q * u * (1 - u) + (o || 0)]; };
+    for (let i = 0; i < 180; i++) { const [x, y] = p((i + 0.5) / 180); brilhoEm(x, y, 0.26, 0.24, 0.62, 0.36); }
+    for (let i = 0; i < n; i++) { const [x, y] = p((i + 0.6) / n, 22), c = CORES[(i + d) % 5], f = 0.5 + 0.5 * Math.sin(TAU * 2 * T - (i + d) * 1.25), m = 0.42 + 1.05 * f * f; for (let k = 0; k < 4; k++) brilhoEm(x, y - 19 + k * 3, 0.24, 0.5, 0.55, 0.5);
+      area(x - 17, y - 18, x + 17, y + 26, (X, Y) => { const u = (X - x) / 16, v = (Y - y) / (Y < y ? 17 : 25), e = u * u + v * v; if (e > 1) return 0; const h = 0.9 * Math.exp(-((u + 0.35) ** 2 + (v + 0.25) ** 2) * 14), g = m * (1.35 - 0.6 * e); cR = c[0] * g + h * 0.8 + 0.02; cG = c[1] * g + h * 0.8 + 0.02; cB = c[2] * g + h * 0.8 + 0.02; return Math.min(1, (1 - e) * 4); });
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) deposita(bR, bG, bB, x + a * 9, y + b * 10, 0.95 * m, c[0], c[1], c[2]); } }
+}
+const neve = []; for (let i = 0; i < 92; i++) { const p = i % 3; neve.push({ p, M: [6, 5, 3][p] + (rnd() * 2 | 0), x: rnd() * W, y: rnd() * 1430, A: 16 + 40 * rnd(), n: 1 + (rnd() * 2 | 0), f: rnd() * TAU, m: [0.13, 0.26, 0.58][p] * (0.7 + 0.6 * rnd()) }); }
+function neveFora(T, perto){ for (const g of neve) if (g.p === 2 === perto) for (let i = 0; i < g.M; i++) { let y = g.y + (i + T) * 1430 / g.M; y -= Math.floor(y / 1430) * 1430; const u = TAU * y / 1430; deposita(sR, sG, sB, g.x + g.A * Math.sin(g.n * u + g.f), y - 40, g.m, 0.88, 0.95, 1.05); } }
+
+function quadro(t){
+  const T = t / DUR, luz = 1 + 0.10 * Math.sin(TAU * 2 * T) + 0.05 * Math.sin(TAU * 3 * T + 1);
+  for (const A of [dR, dG, dB, sR, sG, sB, bR, bG, bB]) A.fill(0);
+  ceu(T); noel(T); paisagem(T, luz); neveFora(T, false);
+  base(luz); interior(T, luz); arvore(T); presentes(); boneco(T); neveDentro(T); for (let k = 0; k < NC; k++) { dR[k] += vR[k]; dG[k] += vG[k]; dB[k] += vB[k]; }
+  cordao(T); neveFora(T, true);
+  for (let k = 0; k < NC; k++) { const w = 0.30 * suave(0.7, 1.9, Math.max(dR[k], dG[k], dB[k])); bR[k] = bR[k] * 0.60 + dR[k] * w; bG[k] = bG[k] * 0.60 + dG[k] * w; bB[k] = bB[k] * 0.60 + dB[k] * w; }
+  brilhar(125);
+  pinta();
+}
+
+// #################### CONTROLE: não mexer ####################
+let auto = true, ultimo = -1, inicio = null;
+window.desenhar = function(t){ auto = false; t = Number(t) || 0; quadro(((t % DUR) + DUR) % DUR); };
+function passo(agora){
+  if (!auto) return;
+  if (inicio === null) inicio = agora;
+  const f = Math.floor((agora - inicio) * FPS / 1000 + 1e-3) % (DUR * FPS);
+  if (f !== ultimo) { ultimo = f; quadro(f / FPS); }
+  requestAnimationFrame(passo);
+}
+for (let i = 0; i < 8; i++) quadro(i * DUR / 8);         // aquece o código antes de animar
+quadro(0);
+requestAnimationFrame(passo);
+})();
+</script>
+</body>
+</html>

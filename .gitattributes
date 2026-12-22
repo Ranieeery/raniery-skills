@@ -1,0 +1,3 @@
+# HTML aqui é arte ou modelo: fica no repositório, mas fora da barra de linguagens do GitHub
+themes/*.html linguist-detectable=false
+skills/**/*.html linguist-detectable=false

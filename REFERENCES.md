@@ -19,6 +19,7 @@ Skills de terceiros consultadas. Para estudar uma delas, copie a pasta da skill 
 | [lesson](https://github.com/YudiG12/ganeko-skills/tree/main/skills/beta/lesson) | `187e040321` | MIT | Aula visual em HTML sobre um conceito |
 | [video-lesson](https://github.com/YudiG12/ganeko-skills/tree/main/skills/beta/video-lesson) | `187e040321` | MIT (usa Remotion, com licença própria) | Vídeo narrado e animado sobre um conceito |
 | [playwright-cli](https://github.com/microsoft/playwright-cli/tree/main/skills/playwright-cli) | `d699ce8a1b` | Apache 2.0 | Controlar o navegador pelo terminal e testar páginas |
+| [ship-it](https://github.com/samsantosb/ship-it) | `a92f85ce4e` | MIT | Pacote de sete skills, da ideia ao PR; só funciona inteiro |
 
 ## Ferramentas
 

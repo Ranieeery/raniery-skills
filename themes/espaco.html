@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Espaço sideral ASCII</title>
+<script>
+// ============ ENQUADRAMENTO (também pela URL: ?cx=540&cy=560&s=1) ============
+var CENTRO_X = 540;   // centro do planeta de anéis, em px
+var CENTRO_Y = 560;   // centro do planeta de anéis, em px
+var ESCALA   = 1;     // 1 = anéis com ~88% da largura da tela
+// =============================================================================
+</script>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center}
+  canvas{display:block;max-width:100vw;max-height:100vh}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(function(){
+'use strict';
+// #################### FORMATO: ajuste e siga ####################
+const W = 1080, H = 1350, CW = 9, CH = 10, CORPO = 12;   // tela, célula e corpo da letra, em px
+const DUR = 8, FPS = 30, SEMENTE = 1234;                  // duração do loop em s
+// ################################################################
+const COLS = Math.ceil(W / CW), ROWS = Math.ceil(H / CH), OX = -((COLS * CW - W) >> 1), OY = -((ROWS * CH - H) >> 1);
+const PI = Math.PI, TAU = PI * 2, NC = COLS * ROWS, AREA = CW * CH;
+const q = new URLSearchParams(location.search);
+const num = (k, d) => { const v = parseFloat(q.get(k)); return Number.isFinite(v) ? v : d; };
+const CX = num('cx', CENTRO_X), CY = num('cy', CENTRO_Y), S = Math.max(0.05, num('s', ESCALA));
+const tela = document.getElementById('c'); tela.width = W; tela.height = H;
+const ctx = tela.getContext('2d', { alpha: false });
+const img = ctx.createImageData(W, H), px = img.data, px32 = new Uint32Array(px.buffer);
+
+// #################### MOTOR: normalmente não precisa mexer ####################
+// ---------- utilidades determinísticas ----------
+let semente = SEMENTE;
+function rnd(){ semente = (semente + 0x6D2B79F5) | 0; let a = semente;
+  a = Math.imul(a ^ a >>> 15, a | 1); a ^= a + Math.imul(a ^ a >>> 7, a | 61);
+  return ((a ^ a >>> 14) >>> 0) / 4294967296; }
+function suave(a, b, x){ x = (x - a) / (b - a); x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); }
+const frac = x => x - Math.floor(x);
+function hash(x, y, k){ let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(k, 1274126177) | 0;
+  h = Math.imul(h ^ h >>> 13, 1274126177); return ((h ^ h >>> 16) >>> 0) / 4294967296; }
+// ruído suave, periódico em x (período inteiro P)
+function ruido(x, y, P, k){
+  const xi = Math.floor(x), yi = Math.floor(y); let u = x - xi, v = y - yi;
+  u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v);
+  const a = ((xi % P) + P) % P, b = (a + 1) % P;
+  return (hash(a, yi, k) * (1 - u) + hash(b, yi, k) * u) * (1 - v)
+       + (hash(a, yi + 1, k) * (1 - u) + hash(b, yi + 1, k) * u) * v;
+}
+
+// ---------- letras ----------
+const cv = document.createElement('canvas'); cv.width = CW; cv.height = CH;
+const cg = cv.getContext('2d', { willReadFrequently: true });
+cg.font = 'bold ' + CORPO + 'px Consolas, Menlo, "DejaVu Sans Mono", "Courier New", monospace';
+cg.textAlign = 'center'; cg.textBaseline = 'alphabetic'; cg.fillStyle = '#fff';
+function mascara(ch){
+  cg.clearRect(0, 0, CW, CH);
+  const m = cg.measureText(ch);
+  const y = ch === ' ' ? CH * 0.8 : CH / 2 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2 + (ch === '.' ? 1.5 : 0);
+  cg.fillText(ch, CW / 2, Math.round(y));
+  const d = cg.getImageData(0, 0, CW, CH).data, a = new Float32Array(AREA);
+  for (let i = 0; i < AREA; i++) a[i] = d[i * 4 + 3] / 255;
+  return a;
+}
+const letras = [...' .:-=+*#%@'].map(mascara), NL = letras.length;
+const astros = [...' .+*'].map(mascara), mista = new Float32Array(AREA);
+
+// ---------- campos por célula ----------
+const novo = () => new Float32Array(NC);
+const dR = novo(), dG = novo(), dB = novo(), sR = novo(), sG = novo(), sB = novo();   // cena; pontos de luz
+const bR = novo(), bG = novo(), bB = novo(), tmp = novo();
+const FC = COLS + 1, quinas = [0, 1, 2].map(() => new Float32Array(FC * (ROWS + 1)));
+
+// um ponto divide a sua luz entre as 4 células vizinhas (posição em sub-célula)
+function deposita(A, G, Z, x, y, m, r, g, b){
+  let u = (x - OX) / CW - 0.5, v = (y - OY) / CH - 0.5;
+  if (!(u >= 0 && v >= 0 && u < COLS - 1 && v < ROWS - 1)) return;
+  const i = u | 0, j = v | 0; u -= i; v -= j; u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v);
+  const k = j * COLS + i, a = (1 - u) * (1 - v) * m, c = u * (1 - v) * m, d = (1 - u) * v * m, e = u * v * m;
+  A[k] += a * r; G[k] += a * g; Z[k] += a * b;
+  A[k + 1] += c * r; G[k + 1] += c * g; Z[k + 1] += c * b;
+  A[k + COLS] += d * r; G[k + COLS] += d * g; Z[k + COLS] += d * b;
+  A[k + COLS + 1] += e * r; G[k + COLS + 1] += e * g; Z[k + COLS + 1] += e * b;
+}
+
+// ---------- bloom: desfoque em baixa resolução ----------
+const RK = 8, kern = []; { let s = 0; for (let i = -RK; i <= RK; i++) { const v = Math.exp(-0.5 * (i / 2.8) ** 2); kern.push(v); s += v; } for (let i = 0; i < kern.length; i++) kern[i] /= s; }
+function borra(A){
+  tmp.fill(0);
+  for (let j = 0, q = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, q++) { const v = A[q]; if (v < 1e-4) continue;
+    const a = Math.max(-RK, -i), b = Math.min(RK, COLS - 1 - i); for (let k = a; k <= b; k++) tmp[q + k] += v * kern[k + RK]; }
+  A.fill(0);
+  for (let j = 0, q = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, q++) { const v = tmp[q]; if (v < 1e-4) continue;
+    const a = Math.max(-RK, -j), b = Math.min(RK, ROWS - 1 - j); for (let k = a; k <= b; k++) A[q + k * COLS] += v * kern[k + RK]; }
+}
+function brilhar(ganho){                                 // leva o bloom para os cantos das células
+  for (let n = 0; n < 3; n++) { const A = n === 0 ? bR : n === 1 ? bG : bB, Q = quinas[n]; borra(A);
+    for (let j = 0; j <= ROWS; j++) { const a = Math.max(0, j - 1) * COLS, b = Math.min(ROWS - 1, j) * COLS;
+      for (let i = 0; i <= COLS; i++) { const c = Math.max(0, i - 1), d = Math.min(COLS - 1, i), x = (A[a + c] + A[a + d] + A[b + c] + A[b + d]) * 0.25;
+        Q[j * FC + i] = x < 0.004 ? 0 : ganho * (1 - Math.exp(0.004 - x)); } } }
+}
+
+// ---------- converte luz em letras e pinta; devolve quantas letras há na tela ----------
+function pinta(){
+  const QR = quinas[0], QG = quinas[1], QB = quinas[2]; let k = 0, total = 0;
+  px32.fill(0xFF000000);
+  for (let j = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, k++) {
+    const ms = Math.max(sR[k], sG[k], sB[k]), R = dR[k] + sR[k], G = dG[k] + sG[k], Z = dB[k] + sB[k], mx = Math.max(R, G, Z, 1e-6);
+    const q0 = j * FC + i, q1 = q0 + FC;
+    const r0 = QR[q0], r1 = QR[q0 + 1], r2 = QR[q1], r3 = QR[q1 + 1], g0 = QG[q0], g1 = QG[q0 + 1], g2 = QG[q1], g3 = QG[q1 + 1];
+    const b0 = QB[q0], b1 = QB[q0 + 1], b2 = QB[q1], b3 = QB[q1 + 1];
+    const val = 1 - Math.exp(-1.25 * mx), pos = val * 9.85;
+    let n = pos | 0; if (n > NL - 1) n = NL - 1;
+    const f = n < NL - 1 ? suave(0.6, 1, pos - n) : 0, vazia = n === 0 && f === 0;
+    if (!vazia) total++;
+    const escura = r0 + r1 + r2 + r3 + g0 + g1 + g2 + g3 + b0 + b1 + b2 + b3 < 0.4;     // sem bloom visível
+    if (vazia && escura) continue;
+    // cada célula é uma letra; perto do limiar ela se dissolve na seguinte
+    let mk = letras[n];
+    const est = suave(0.45, 0.70, ms / mx);
+    if (est > 0) {                                       // pontos de luz usam só . + *
+      const e = Math.min(2.999, 0.3 + val * 7.2), h = e | 0, g = suave(0.65, 1, e - h), a0 = 1 - est, M = letras[n], N = letras[Math.min(NL - 1, n + 1)], P = astros[h], Q = astros[h + 1];
+      for (let p = 0; p < AREA; p++) mista[p] = (M[p] * (1 - f) + N[p] * f) * a0 + (P[p] * (1 - g) + Q[p] * g) * est;
+      mk = mista;
+    } else if (f > 0) { const M = letras[n], N = letras[n + 1]; for (let p = 0; p < AREA; p++) mista[p] = M[p] * (1 - f) + N[p] * f; mk = mista; }
+    const lum = 255 * (0.24 + 0.82 * Math.pow(val, 0.85)) / mx, cR = R * lum, cG = G * lum, cB = Z * lum;
+    const x0 = OX + i * CW, y0 = OY + j * CH, xa = x0 < 0 ? -x0 : 0, xb = x0 + CW > W ? W - x0 : CW;
+    for (let y = 0; y < CH; y++) {
+      const Yp = y0 + y; if (Yp < 0 || Yp >= H) continue;
+      if (escura) { let o = (Yp * W + x0 + xa) * 4, p = y * CW + xa; for (let x = xa; x < xb; x++, p++, o += 4) { const a = mk[p]; if (a > 0) { px[o] = cR * a; px[o + 1] = cG * a; px[o + 2] = cB * a; } } continue; }
+      const v = (y + 0.5) / CH;
+      let ra = r0 + (r2 - r0) * v, ga = g0 + (g2 - g0) * v, ba = b0 + (b2 - b0) * v;
+      const rb = (r1 + (r3 - r1) * v - ra) / CW, gb = (g1 + (g3 - g1) * v - ga) / CW, bb = (b1 + (b3 - b1) * v - ba) / CW;
+      ra += rb * (xa + 0.5); ga += gb * (xa + 0.5); ba += bb * (xa + 0.5);
+      let o = Yp * W + x0 + xa, p = y * CW + xa;            // um pixel por escrita (ABGR)
+      if (vazia) for (let x = xa; x < xb; x++, o++) { px32[o] = 0xFF000000 | (ba + 0.5) << 16 | (ga + 0.5) << 8 | (ra + 0.5); ra += rb; ga += gb; ba += bb; }
+      else for (let x = xa; x < xb; x++, p++, o++) { const a = mk[p]; let r = ra + cR * a + 0.5, g = ga + cG * a + 0.5, b = ba + cB * a + 0.5;
+        if (r > 255) r = 255; if (g > 255) g = 255; if (b > 255) b = 255;
+        px32[o] = 0xFF000000 | b << 16 | g << 8 | r; ra += rb; ga += gb; ba += bb; }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return total;
+}
+
+// #################### CENA: espaço sideral ####################
+/* Protagonista: um gigante de anéis, com a sombra dos anéis no planeta e a do planeta nos anéis. Em volta: estrela
+   próxima (de onde vem toda a luz), nebulosa, dois planetas distantes, luas gêmeas, cometa e asteroides.
+   LOOP: planeta e anéis têm textura repetida m vezes na volta e giram J/m por loop; as luas trocam de lugar;
+   os asteroides andam em filas de M iguais e, ao chegar ao lugar do seguinte, chegam também à rotação dele. */
+const FONTE_X = 150, FONTE_Y = 165;                       // a estrela próxima
+const LX = -0.60, LY = -0.52, LZ = 0.608;                 // direção da luz (x para a direita, y para baixo, z para nós)
+const RP = 232 * S, ROL = -0.30, INC = 0.30;              // planeta: raio, giro na tela, abertura dos anéis
+const RI = 1.30, RE = 2.13;                               // anéis, em raios do planeta
+
+// ---------- composição: soma num corpo e tapa o que está atrás ----------
+let cR = 0, cG = 0, cB = 0, cA = 1;
+function tapa(k, c, r, g, b){ const l = 1 - c; dR[k] = dR[k] * l + r; dG[k] = dG[k] * l + g; dB[k] = dB[k] * l + b; sR[k] *= l; sG[k] *= l; sB[k] *= l; }
+function esfera(x0, y0, R, cor){                          // 9 amostras por célula; cor(nx, ny, nz) preenche cR, cG, cB
+  const i0 = Math.max(0, Math.floor((x0 - R - OX) / CW)), i1 = Math.min(COLS - 1, Math.floor((x0 + R - OX) / CW)), j0 = Math.max(0, Math.floor((y0 - R - OY) / CH)), j1 = Math.min(ROWS - 1, Math.floor((y0 + R - OY) / CH));
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { let r = 0, g = 0, b = 0, c = 0;
+    for (let v = 0; v < 3; v++) for (let u = 0; u < 3; u++) { const x = (OX + (i + (u + 0.5) / 3) * CW - x0) / R, y = (OY + (j + (v + 0.5) / 3) * CH - y0) / R, d = x * x + y * y; if (d >= 1) continue;
+      cor(x, y, Math.sqrt(1 - d)); const al = Math.min(1, (1 - Math.sqrt(d)) * R / 3 + 0.35); r += cR * al; g += cG * al; b += cB * al; c += al; }
+    if (c > 0) tapa(j * COLS + i, c / 9, r / 9, g / 9, b / 9); }
+}
+const luzDe = (x, y, z) => Math.max(0, x * LX + y * LY + z * LZ);
+
+// ---------- nebulosa: três mapas fixos, lidos com um leve passeio ----------
+const NM = 4, NW = COLS + 2 * NM, NH = ROWS + 2 * NM, nA = new Float32Array(NW * NH), nB = new Float32Array(NW * NH), nP = new Float32Array(NW * NH);
+const fbm = (x, y, k) => 0.48 * ruido(x, y, 64, k) + 0.27 * ruido(x * 2.1, y * 2.1, 64, k + 1) + 0.16 * ruido(x * 4.3, y * 4.3, 128, k + 2) + 0.09 * ruido(x * 8.7, y * 8.7, 256, k + 3);
+for (let j = 0, k = 0; j < NH; j++) for (let i = 0; i < NW; i++, k++) { const x = (i - NM) * CW / 1080, y = (j - NM) * CH / 1080, a = fbm(x * 3 + 5, y * 3 + 5, 20), b = fbm(x * 3 + 21, y * 3 + 9, 30), X = x + (a - 0.5) * 0.55, Y = y + (b - 0.5) * 0.55;
+  const faixa = Y - 0.98 + 0.80 * X, n = fbm(X * 4 + 9, Y * 4 + 3, 40), fio = 1 - Math.abs(2 * fbm(X * 6.5 + 31, Y * 6.5 + 7, 50) - 1);   // a nuvem cruza a tela na diagonal
+  nA[k] = Math.exp(-Math.pow((faixa + 0.10) / 0.27, 2)) * Math.pow(suave(0.30, 0.78, n), 1.3) * (0.34 + 1.35 * Math.pow(fio, 6));
+  nB[k] = Math.exp(-Math.pow((faixa - 0.20) / 0.26, 2)) * Math.pow(suave(0.32, 0.80, fbm(X * 3.4 + 40, Y * 3.4 + 17, 60)), 1.2) * (0.36 + 1.25 * Math.pow(fio, 5));
+  nP[k] = Math.exp(-Math.pow((faixa - 0.03) / 0.10, 2)) * suave(0.40, 0.62, fbm(X * 6 + 3, Y * 6 + 50, 70)); }
+function le(A, x, y){ const i = x | 0, j = y | 0, u = x - i, v = y - j, k = j * NW + i; return (A[k] * (1 - u) + A[k + 1] * u) * (1 - v) + (A[k + NW] * (1 - u) + A[k + NW + 1] * u) * v; }
+function nebulosa(T){
+  const ax = NM + 1.5 * Math.sin(TAU * T), ay = NM + 1.2 * Math.cos(TAU * T), bx = NM + 2 * Math.cos(TAU * T + 1), by = NM + 1.6 * Math.sin(TAU * T + 1), w = TAU * T;
+  for (let j = 0, k = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, k++) { const a = le(nA, i + ax, j + ay), b = le(nB, i + bx, j + by); if (a + b < 0.004) continue;
+    const p = 1 - 0.85 * le(nP, i + ax, j + by), o = 1 + 0.22 * Math.sin(w - (i + j) * 0.045), A = a * p * o * 0.72, B = b * p * (2 - o) * 0.62;
+    dR[k] += A * 0.98 + B * 0.10; dG[k] += A * 0.16 + B * 0.52; dB[k] += A * 0.72 + B * 0.80; }
+}
+
+// ---------- estrelas, estrela próxima e cometa ----------
+const estrelas = []; for (let i = 0; i < 760; i++) { const p = i % 4 === 0, u = rnd(); estrelas.push({ x: rnd() * (W + 40) - 20, y: rnd() * (H + 40) - 20, d: p ? 13 : 5, m: p ? 0.16 + 0.95 * Math.pow(rnd(), 4) : 0.07 + 0.13 * rnd(), n: 1 + (rnd() * 3 | 0), f: rnd() * TAU, c: u < 0.2 ? [1, 0.80, 0.60] : u < 0.6 ? [0.72, 0.84, 1] : [1, 0.97, 0.95] }); }
+function ceu(T){
+  const sx = Math.sin(TAU * T), cx = Math.cos(TAU * T);
+  for (const e of estrelas) { const m = e.m * (0.66 + 0.34 * Math.sin(TAU * e.n * T + e.f)), x = e.x + e.d * sx, y = e.y + e.d * 0.6 * cx; deposita(sR, sG, sB, x, y, m, e.c[0], e.c[1], e.c[2]);
+    if (e.m > 0.62) for (let a = 0; a < 4; a++) deposita(sR, sG, sB, x + (a === 0 ? CW : a === 1 ? -CW : 0), y + (a === 2 ? CH : a === 3 ? -CH : 0), m * 0.26, e.c[0], e.c[1], e.c[2]); }
+}
+function fonte(T){
+  const x0 = FONTE_X + 9 * Math.sin(TAU * T), y0 = FONTE_Y + 5 * Math.cos(TAU * T), p = 1 + 0.08 * Math.sin(TAU * 2 * T) + 0.05 * Math.sin(TAU * 5 * T + 1);
+  for (let j = 0; j < 46; j++) for (let i = 0; i < 48; i++) { const x = OX + (i + 0.5) * CW - x0, y = OY + (j + 0.5) * CH - y0, d2 = x * x + y * y, d = Math.sqrt(d2), a = Math.atan2(y, x);
+    const cor = 0.55 * Math.exp(-d / 46) * (1 + 0.35 * Math.sin(a * 7 + TAU * T) * Math.sin(a * 4 - TAU * 2 * T)), e = (3.4 * Math.exp(-d2 / 620) + cor) * p, k = j * COLS + i; dR[k] += e; dG[k] += e * 0.86; dB[k] += e * 0.62; }
+  for (let r = 0; r < 8; r++) { const a = r * PI / 4 + 0.12 + 0.03 * Math.sin(TAU * T), L = (r % 2 ? 78 : 200) * p; for (let i = 0; i < 60; i++) { const f = (i + 0.5) / 60, q = 18 + L * f; deposita(dR, dG, dB, x0 + q * Math.cos(a), y0 + q * Math.sin(a), L / 60 / CW * 0.95 * (1 - f) * (1 - f), 1, 0.88, 0.66); } }
+}
+const cauda = []; for (let i = 0; i < 1500; i++) cauda.push({ q: Math.pow(rnd(), 1.25), w: rnd() + rnd() - 1, f: rnd(), t: i % 3 });
+function cometa(T){
+  const l = frac(T + 0.42), v = suave(0, 0.12, l) * (1 - suave(0.86, 1, l)); if (v <= 0) return;
+  const x = 1130 - 960 * l, y = 392 - 330 * l + 60 * l * l;
+  for (const c of cauda) { const poeira = c.t > 0, q = c.q, L = poeira ? 400 : 470, a = 0.33 + (poeira ? 0.16 * q : 0), d = q * L, w = c.w * (4 + (poeira ? 46 : 12) * q), m = v * 0.085 * Math.pow(1 - q, 1.4) * (0.75 + 0.5 * Math.sin(TAU * (3 * T + c.f)));
+    const X = x + d * Math.cos(a) - w * Math.sin(a), Y = y + d * Math.sin(a) + w * Math.cos(a) + (poeira ? 44 * q * q : 0); deposita(dR, dG, dB, X, Y, m * 3.4, poeira ? 0.95 : 0.35, poeira ? 0.86 : 0.75, poeira ? 0.72 : 1); }
+  for (let a = 0; a < 7; a++) deposita(dR, dG, dB, x + (a ? 6 * Math.cos(a * 1.05) : 0), y + (a ? 6 * Math.sin(a * 1.05) : 0), (a ? 0.6 : 2.6) * v, 0.85, 0.98, 1);
+}
+
+// ---------- o gigante: duas texturas (2 e 3 repetições na volta), alternadas pelas faixas ----------
+const TU = 256, TV = 200, texA = new Float32Array((TU + 1) * (TV + 1)), texB = new Float32Array((TU + 1) * (TV + 1));
+for (let j = 0; j <= TV; j++) for (let i = 0; i <= TU; i++) { const u = (i % TU) / TU, y = j / TV * 2 - 1;
+  for (let n = 0; n < 2; n++) { const P = n ? 3 : 4, k = 80 + n * 10, r = (a, b, z) => ruido(u * P * a, y * b + 20, P * a, k + z), dobra = (r(1, 5, 0) - 0.5) * 0.10 + (r(3, 11, 1) - 0.5) * 0.05, Y = y + dobra * (1 - y * y);
+    let e = 0.50 + 0.34 * Math.sin(Y * 17 + 0.6) + 0.17 * Math.sin(Y * 39 + 2) + 0.24 * (r(2, 26, 2) - 0.5) + 0.20 * (r(6, 44, 3) - 0.5);
+    if (n === 0) { const a = (u - 0.5) * TAU / 2 / 0.30, b = (y - 0.33) / 0.105, d = Math.sqrt(a * a + b * b); if (d < 1.7) { const m = 1 - suave(0.85, 1.5, d); e = e * (1 - m) + m * (1.35 + 0.16 * Math.cos(d * 9)); } }   // tempestade: valores acima de 1 viram vermelho
+    (n ? texB : texA)[j * (TU + 1) + i] = e; } }
+function leT(A, u, v){ u = (u - Math.floor(u)) * TU; v *= TV; const i = Math.min(TU - 1, u | 0), j = Math.min(TV - 1, v | 0), a = u - i, b = v - j, k = j * (TU + 1) + i, m = k + TU + 1; return (A[k] * (1 - a) + A[k + 1] * a) * (1 - b) + (A[m] * (1 - a) + A[m + 1] * a) * b; }
+// anéis: opacidade por raio, com falhas; três zonas separadas pelas falhas, cada uma com a sua velocidade
+const NAN = 512, anel = new Float32Array(NAN + 2), falha = (r, c, l) => 1 - Math.exp(-Math.pow((r - c) / l, 4));
+for (let i = 0; i <= NAN + 1; i++) { const r = RI + (RE - RI) * i / NAN; anel[i] = suave(RI, RI + 0.10, r) * (1 - suave(RE - 0.035, RE, r)) * falha(r, 1.545, 0.026) * falha(r, 1.865, 0.055) * (r < 1.545 ? 0.42 : r < 1.865 ? 0.95 : 0.68) * (0.60 + 0.55 * ruido(r * 30, 3, 256, 95) + 0.25 * (ruido(r * 95, 7, 256, 96) - 0.5)); }
+const opaco = r => { if (r <= RI || r >= RE) return 0; const p = (r - RI) / (RE - RI) * NAN, i = p | 0; return Math.min(1, anel[i] + (anel[i + 1] - anel[i]) * (p - i)); };
+let ro = 0, co = 1, si = 0, se = 0, ce = 1, lu = 0, lv = 0, lw = 0, px0 = 0, py0 = 0, Tq = 0;   // pose do sistema no quadro
+function pose(T){ Tq = T; ro = ROL + 0.025 * Math.sin(TAU * T); co = Math.cos(ro); si = Math.sin(ro); const inc = INC + 0.035 * Math.sin(TAU * T + 1.2); se = Math.sin(inc); ce = Math.cos(inc);
+  lu = LX * co + LY * si; const v = -LX * si + LY * co; lv = v * se + LZ * ce; lw = -v * ce + LZ * se;   // luz nos eixos do sistema: lado, frente, polo
+  px0 = CX + 6 * S * Math.sin(TAU * T + 2); py0 = CY + 7 * S * Math.cos(TAU * T); }
+function corPlaneta(x, y, z){
+  const u = x * co + y * si, v = -x * si + y * co, f = v * se + z * ce, p = -v * ce + z * se;           // lado, frente, polo
+  const lon = Math.atan2(u, f) / TAU, a = leT(texA, (lon - Tq / 2) * 2, (1 - p) / 2), b = leT(texB, (lon - Tq / 3) * 3, (1 - p) / 2), m = suave(-0.25, 0.25, Math.sin(p * 8.5 + 1.0)), e = Math.abs(a) > 1.12 ? a : a * m + b * (1 - m);
+  let luz = luzDe(x, y, z); const t = -p / lw; if (t > 0) { const s = opaco(Math.hypot(u + t * lu, f + t * lv)); luz *= 1 - 0.90 * Math.min(1, s * 1.4); }   // sombra dos anéis
+  const est = suave(1.05, 1.25, e), c = Math.min(1, Math.max(0, e)), q = 0.035 + 1.45 * Math.pow(luz, 0.9), ar = Math.pow(1 - z, 3) * (0.12 + luz);
+  cR = q * (0.34 + 0.82 * c - 0.02 * est) + ar * 0.9; cG = q * (0.10 + 0.80 * c - 0.52 * est) + ar * 0.62; cB = q * (0.09 + 0.50 * c * c - 0.40 * est) + ar * 0.55;
+}
+function aneis(frente){
+  const A = RE * RP, bx = A * Math.abs(co) + A * se * Math.abs(si), by = A * Math.abs(si) + A * se * Math.abs(co);
+  const i0 = Math.max(0, Math.floor((px0 - bx - OX) / CW)), i1 = Math.min(COLS - 1, Math.ceil((px0 + bx - OX) / CW)), j0 = Math.max(0, Math.floor((py0 - by - OY) / CH)), j1 = Math.min(ROWS - 1, Math.ceil((py0 + by - OY) / CH));
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { let r = 0, g = 0, b = 0, c = 0;
+    for (let n = 0; n < 9; n++) { const x = (OX + (i + (n % 3 + 0.5) / 3) * CW - px0) / RP, y = (OY + (j + ((n / 3 | 0) + 0.5) / 3) * CH - py0) / RP, u = x * co + y * si, v = -x * si + y * co; if (v > 0 !== frente) continue;
+      const f = v / se, d = Math.sqrt(u * u + f * f), o = opaco(d); if (o <= 0.01) continue;
+      const zona = d < 1.545 ? 0 : d < 1.865 ? 1 : 2, an = Math.atan2(f, u) / TAU, gr = 0.72 + 0.60 * ruido((an * 14 - (3 - zona) * Tq) * 6, d * 26, 6, 97);
+      const pl = u * lu + f * lv; let som = 1; if (pl < 0) som = 1 - 0.94 * suave(1.03, 0.95, Math.sqrt(Math.max(0, d * d - pl * pl)));   // sombra do planeta
+      const e = o * gr * som * (1.62 + 0.30 * Math.cos(TAU * an - 2.4)); r += e * 1.02; g += e * 0.84; b += e * 0.63; c += Math.min(1, o * 1.5); }
+    if (c > 0) tapa(j * COLS + i, c / 9, r / 9, g / 9, b / 9); }
+}
+
+// ---------- luas gêmeas e planetas distantes ----------
+function lua(T, n, frente){
+  const a = PI * T + n * PI + 0.5, x = 415 * Math.cos(a), z = Math.sin(a), y = 150 * z, c = Math.cos(0.42), s = Math.sin(0.42); if (z > 0 !== frente) return;
+  const X = px0 + S * (x * c - y * s), Y = py0 + S * (x * s + y * c), R = S * (27 + 6 * z);
+  esfera(X, Y, R, (nx, ny, nz) => { const e = 0.03 + 1.25 * luzDe(nx, ny, nz) * (0.55 + 0.75 * ruido(nx * 3 + 20 + n * 0, ny * 3 + 20, 64, 99)); cR = e * 0.86; cG = e * 0.92; cB = e * 1.05; });
+}
+function distantes(T){
+  const x = 905 + 8 * Math.sin(TAU * T + 1), y = 178 + 5 * Math.cos(TAU * T + 1);                       // mundo azul, em fase crescente
+  esfera(x, y, 80, (nx, ny, nz) => { const l = Math.max(0, nx * -0.80 + ny * 0.06 + nz * 0.46), t = suave(0.46, 0.62, ruido((Math.atan2(nx, nz) / TAU - T / 2) * 2 * 5, ny * 3.4 + 12, 5, 101)), nu = suave(0.52, 0.75, ruido((Math.atan2(nx, nz) / TAU - T / 2) * 2 * 7, ny * 7 + 30, 7, 102)), ar = Math.pow(1 - nz, 2.5) * (0.10 + l * 1.3); cR = l * (0.08 + 0.36 * t + 0.8 * nu) * 1.5 + ar * 0.25; cG = l * (0.40 + 0.16 * t + 0.7 * nu) * 1.5 + ar * 0.75; cB = l * (0.95 - 0.55 * t + 0.4 * nu) * 1.5 + ar * 1.35; });
+  esfera(962 + 5 * Math.sin(TAU * T), 872 + 4 * Math.cos(TAU * T), 40, (nx, ny, nz) => { const l = Math.max(0, nx * -0.78 - ny * 0.45 + nz * 0.43), e = 0.02 + l * (0.6 + 0.7 * ruido((nx - T * 4) * 2 + 40, ny * 5 + 9, 8, 103)); cR = e * 1.05; cG = e * 0.36; cB = e * 0.20; });
+}
+
+// ---------- asteroides: união de esferas numa malha 3x mais fina ----------
+const MX = COLS * 3, MY = ROWS * 3, PX = CW / 3, PY = CH / 3, mZ = new Float32Array(MX * MY), mA = new Float32Array(MX * MY), mX = new Float32Array(MX * MY), mY = new Float32Array(MX * MY), mN = new Float32Array(MX * MY);
+const formas = []; for (let n = 0; n < 5; n++) { const f = [[0, 0, 0, 0.70]], al = 0.75 + 0.35 * rnd(); for (let i = 0; i < 12; i++) { const z = 1 - 2 * (i + 0.5) / 12, a = i * 2.4 + rnd(), r = Math.sqrt(1 - z * z), d = 0.32 + 0.20 * rnd(); f.push([d * r * Math.cos(a) * 1.35, d * r * Math.sin(a) * al, d * z * al, 0.40 + 0.14 * rnd()]); }
+  f.crateras = []; for (let i = 0; i < 9; i++) { const z = 1 - 2 * (i + 0.5) / 9, a = i * 2.4 + 6 * rnd(), r = Math.sqrt(1 - z * z); f.crateras.push([r * Math.cos(a), r * Math.sin(a), z, 0.16 + 0.17 * rnd()]); } formas.push(f); }
+function pedra(x0, y0, R, n, giro, incl, claro){
+  if (x0 < -R * 1.3 || x0 > W + R * 1.3) return;
+  const crat = formas[n].crateras, c1 = Math.cos(incl), s1 = Math.sin(incl), c2 = Math.cos(giro), s2 = Math.sin(giro);              // gira em torno de um eixo inclinado
+  const i0 = Math.max(0, Math.floor((x0 - R * 1.2 - OX) / CW)), i1 = Math.min(COLS - 1, Math.floor((x0 + R * 1.2 - OX) / CW)), j0 = Math.max(0, Math.floor((y0 - R * 1.2 - OY) / CH)), j1 = Math.min(ROWS - 1, Math.floor((y0 + R * 1.2 - OY) / CH));
+  for (let j = j0 * 3; j < j1 * 3 + 3; j++) for (let k = j * MX + i0 * 3, e = j * MX + i1 * 3 + 3; k < e; k++) { mZ[k] = -1e9; mA[k] = 0; }
+  for (const f of formas[n]) { const X = f[0] * c2 + f[2] * s2, z = -f[0] * s2 + f[2] * c2, x = x0 + R * (X * c1 - f[1] * s1), y = y0 + R * (X * s1 + f[1] * c1), r = f[3] * R;
+    const a = Math.max(i0 * 3, Math.ceil((x - r - 2 - OX) / PX - 0.5)), b = Math.min(i1 * 3 + 2, Math.floor((x + r + 2 - OX) / PX - 0.5)), c = Math.max(j0 * 3, Math.ceil((y - r - 2 - OY) / PY - 0.5)), d = Math.min(j1 * 3 + 2, Math.floor((y + r + 2 - OY) / PY - 0.5));
+    for (let j = c; j <= d; j++) { const v = OY + (j + 0.5) * PY - y; for (let i = a; i <= b; i++) { const u = OX + (i + 0.5) * PX - x, h2 = u * u + v * v, h = Math.sqrt(h2), al = Math.min(1, (r - h) / 3 + 0.5); if (al <= 0) continue; const k = j * MX + i, w = Math.sqrt(Math.max(0, r * r - h2)), alt = z * R + w; if (al > mA[k]) mA[k] = al; if (alt > mZ[k]) { const q = Math.max(r, h); mZ[k] = alt; mX[k] = u / q; mY[k] = v / q; mN[k] = w / q; } } } }
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { let r = 0, g = 0, b = 0, c = 0;
+    for (let n = 0; n < 9; n++) { const mi = i * 3 + n % 3, mj = j * 3 + (n / 3 | 0), k = mj * MX + mi, a = mA[k]; if (a <= 0) continue;
+      const x = (OX + (mi + 0.5) * PX - x0) / R, y = (OY + (mj + 0.5) * PY - y0) / R, z = mZ[k] / R, X = x * c1 + y * s1, Y = -x * s1 + y * c1, ax = X * c2 - z * s2, az = X * s2 + z * c2;   // volta ao corpo: as manchas giram com a pedra
+      const t = 0.62 * ruido(ax * 4 + 30, Y * 4 + az * 2.6 + 30, 64, 105) + 0.38 * ruido(ax * 9 + 30, Y * 9 - az * 6 + 60, 128, 106), q = 1 / (Math.hypot(ax, Y, az) + 1e-6);
+      // normal: mistura a da esfera com a do corpo inteiro, para os volumes se fundirem numa rocha só
+      let nx = mX[k] * 0.42 + x * q * 0.75, ny = mY[k] * 0.42 + y * q * 0.75, nz = mN[k] * 0.42 + z * q * 0.75, fundo = 1;
+      if (R > 24) for (const cr of crat) { const dx = ax * q - cr[0], dy = Y * q - cr[1], dz = az * q - cr[2], d = (dx * dx + dy * dy + dz * dz) / (cr[3] * cr[3]); if (d > 1.7) continue;   // cratera: a parede inclina a normal para dentro
+        const f = 1.5 * Math.sqrt(d) * suave(1.7, 0.7, d) / cr[3] * 0.42, X2 = dx * c2 + dz * s2, Z2 = -dx * s2 + dz * c2; nx -= f * (X2 * c1 - dy * s1); ny -= f * (X2 * s1 + dy * c1); nz -= f * Z2; fundo *= 1 - 0.28 * suave(0.8, 0.2, d); }
+      const nn = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz + 1e-6), l = luzDe(nx * nn, ny * nn, nz * nn) * fundo, e = (0.05 + 1.65 * l * (0.35 + 0.65 * l)) * (0.62 + 0.72 * suave(0.28, 0.72, t)) * claro, fria = Math.pow(1 - mN[k], 2) * Math.max(0, mX[k] * 0.7 + mY[k] * 0.5) * 0.30 * claro;
+      r += a * (e * 0.98 + fria * 0.55); g += a * (e * 0.85 + fria * 0.35); b += a * (e * 0.74 + fria); c += a; }
+    if (c > 0) tapa(j * COLS + i, c / 9, r / 9, g / 9, b / 9); }
+}
+// filas: M pedras iguais; em um loop cada uma anda PER / M e gira K / M de volta
+const FILAS = [ { M: 5, y: 905, R: 15, n: 3, K: 3, i: 0.9, c: 0.55, x: 60 }, { M: 6, y: 1010, R: 11, n: 4, K: 4, i: -0.4, c: 0.50, x: 190 }, { M: 4, y: 968, R: 27, n: 1, K: 3, i: 0.3, c: 0.72, x: 330 },
+  { M: 4, y: 1262, R: 25, n: 0, K: -3, i: 1.2, c: 0.72, x: 120 }, { M: 3, y: 1050, R: 50, n: 2, K: 2, i: -0.7, c: 0.92, x: 20 }, { M: 3, y: 1240, R: 42, n: 3, K: -2, i: 0.6, c: 0.88, x: 280 }, { M: 2, y: 1150, R: 112, n: 0, K: 1, i: 0.35, c: 1.08, x: 520 } ];
+const PER = 1500, graos = []; for (let i = 0; i < 60; i++) graos.push({ M: 3 + (rnd() * 4 | 0), x: rnd() * PER, y: 1100 + 190 * (rnd() + rnd() - 1), m: 0.10 + 0.40 * Math.pow(rnd(), 2) });
+const sobe = x => -0.17 * (x - 540);
+function cinturao(T){
+  for (const g of graos) for (let i = 0; i < g.M; i++) { let x = g.x + (i + T) * PER / g.M; x -= Math.floor(x / PER) * PER; x -= 200; deposita(dR, dG, dB, x, g.y + sobe(x), g.m, 0.95, 0.80, 0.66); }
+  for (const f of FILAS) for (let i = 0; i < f.M; i++) { const p = f.x + (i + T) * PER / f.M, v = Math.floor(p / PER), x = p - v * PER - 210; pedra(x, f.y + sobe(x) + 9 * Math.sin(TAU * p / PER * 2 + f.i), f.R, f.n, TAU * f.K * (i + T) / f.M + f.i * 3, f.i, f.c); }
+}
+function quadro(t){
+  const T = t / DUR;
+  for (const A of [dR, dG, dB, sR, sG, sB]) A.fill(0);
+  pose(T); ceu(T); nebulosa(T); fonte(T); cometa(T); distantes(T);
+  lua(T, 0, false); lua(T, 1, false); aneis(false); esfera(px0, py0, RP, corPlaneta); aneis(true); lua(T, 0, true); lua(T, 1, true);
+  cinturao(T);
+  for (let k = 0; k < NC; k++) { const w = 0.40 * suave(0.55, 1.7, Math.max(dR[k], dG[k], dB[k])); bR[k] = dR[k] * w; bG[k] = dG[k] * w; bB[k] = dB[k] * w; }
+  brilhar(125);
+  pinta();
+}
+
+// #################### CONTROLE: não mexer ####################
+let auto = true, ultimo = -1, inicio = null;
+window.desenhar = function(t){ auto = false; t = Number(t) || 0; quadro(((t % DUR) + DUR) % DUR); };
+function passo(agora){
+  if (!auto) return;
+  if (inicio === null) inicio = agora;
+  const f = Math.floor((agora - inicio) * FPS / 1000 + 1e-3) % (DUR * FPS);
+  if (f !== ultimo) { ultimo = f; quadro(f / FPS); }
+  requestAnimationFrame(passo);
+}
+for (let i = 0; i < 8; i++) quadro(i * DUR / 8);         // aquece o código antes de animar
+quadro(0);
+requestAnimationFrame(passo);
+})();
+</script>
+</body>
+</html>

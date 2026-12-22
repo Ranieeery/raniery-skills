@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Axolote ASCII</title>
+<script>
+// ============ ENQUADRAMENTO (também pela URL: ?cx=540&cy=650&s=1) ============
+var CENTRO_X = 540;   // centro do axolote, em px
+var CENTRO_Y = 650;   // centro do axolote, em px
+var ESCALA   = 1;     // 1 = brânquias com ~75% da largura da tela
+// =============================================================================
+</script>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center}
+  canvas{display:block;max-width:100vw;max-height:100vh}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(function(){
+'use strict';
+// #################### FORMATO: ajuste e siga ####################
+const W = 1080, H = 1350, CW = 9, CH = 10, CORPO = 12;   // tela, célula e corpo da letra, em px
+const DUR = 8, FPS = 30, SEMENTE = 1234;                  // duração do loop em s
+// ################################################################
+const COLS = Math.ceil(W / CW), ROWS = Math.ceil(H / CH), OX = -((COLS * CW - W) >> 1), OY = -((ROWS * CH - H) >> 1);
+const PI = Math.PI, TAU = PI * 2, NC = COLS * ROWS, AREA = CW * CH;
+const q = new URLSearchParams(location.search);
+const num = (k, d) => { const v = parseFloat(q.get(k)); return Number.isFinite(v) ? v : d; };
+const CX = num('cx', CENTRO_X), CY = num('cy', CENTRO_Y), S = Math.max(0.05, num('s', ESCALA));
+const tela = document.getElementById('c'); tela.width = W; tela.height = H;
+const ctx = tela.getContext('2d', { alpha: false });
+const img = ctx.createImageData(W, H), px = img.data, px32 = new Uint32Array(px.buffer);
+
+// #################### MOTOR: normalmente não precisa mexer ####################
+// ---------- utilidades determinísticas ----------
+let semente = SEMENTE;
+function rnd(){ semente = (semente + 0x6D2B79F5) | 0; let a = semente;
+  a = Math.imul(a ^ a >>> 15, a | 1); a ^= a + Math.imul(a ^ a >>> 7, a | 61);
+  return ((a ^ a >>> 14) >>> 0) / 4294967296; }
+function suave(a, b, x){ x = (x - a) / (b - a); x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); }
+const frac = x => x - Math.floor(x);
+function hash(x, y, k){ let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(k, 1274126177) | 0;
+  h = Math.imul(h ^ h >>> 13, 1274126177); return ((h ^ h >>> 16) >>> 0) / 4294967296; }
+// ruído suave, periódico em x (período inteiro P)
+function ruido(x, y, P, k){
+  const xi = Math.floor(x), yi = Math.floor(y); let u = x - xi, v = y - yi;
+  u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v);
+  const a = ((xi % P) + P) % P, b = (a + 1) % P;
+  return (hash(a, yi, k) * (1 - u) + hash(b, yi, k) * u) * (1 - v)
+       + (hash(a, yi + 1, k) * (1 - u) + hash(b, yi + 1, k) * u) * v;
+}
+
+// ---------- letras ----------
+const cv = document.createElement('canvas'); cv.width = CW; cv.height = CH;
+const cg = cv.getContext('2d', { willReadFrequently: true });
+cg.font = 'bold ' + CORPO + 'px Consolas, Menlo, "DejaVu Sans Mono", "Courier New", monospace';
+cg.textAlign = 'center'; cg.textBaseline = 'alphabetic'; cg.fillStyle = '#fff';
+function mascara(ch){
+  cg.clearRect(0, 0, CW, CH);
+  const m = cg.measureText(ch);
+  const y = ch === ' ' ? CH * 0.8 : CH / 2 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2 + (ch === '.' ? 1.5 : 0);
+  cg.fillText(ch, CW / 2, Math.round(y));
+  const d = cg.getImageData(0, 0, CW, CH).data, a = new Float32Array(AREA);
+  for (let i = 0; i < AREA; i++) a[i] = d[i * 4 + 3] / 255;
+  return a;
+}
+const letras = [...' .:-=+*#%@'].map(mascara), NL = letras.length;
+const astros = [...' .+*'].map(mascara), mista = new Float32Array(AREA);
+
+// ---------- campos por célula ----------
+const novo = () => new Float32Array(NC);
+const dR = novo(), dG = novo(), dB = novo(), sR = novo(), sG = novo(), sB = novo();   // cena; pontos de luz
+const bR = novo(), bG = novo(), bB = novo(), tmp = novo();
+const FC = COLS + 1, quinas = [0, 1, 2].map(() => new Float32Array(FC * (ROWS + 1)));
+
+// um ponto divide a sua luz entre as 4 células vizinhas (posição em sub-célula)
+function deposita(A, G, Z, x, y, m, r, g, b){
+  let u = (x - OX) / CW - 0.5, v = (y - OY) / CH - 0.5;
+  if (!(u >= 0 && v >= 0 && u < COLS - 1 && v < ROWS - 1)) return;
+  const i = u | 0, j = v | 0; u -= i; v -= j; u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v);
+  const k = j * COLS + i, a = (1 - u) * (1 - v) * m, c = u * (1 - v) * m, d = (1 - u) * v * m, e = u * v * m;
+  A[k] += a * r; G[k] += a * g; Z[k] += a * b;
+  A[k + 1] += c * r; G[k + 1] += c * g; Z[k + 1] += c * b;
+  A[k + COLS] += d * r; G[k + COLS] += d * g; Z[k + COLS] += d * b;
+  A[k + COLS + 1] += e * r; G[k + COLS + 1] += e * g; Z[k + COLS + 1] += e * b;
+}
+
+// ---------- bloom: desfoque em baixa resolução ----------
+const RK = 8, kern = []; { let s = 0; for (let i = -RK; i <= RK; i++) { const v = Math.exp(-0.5 * (i / 2.8) ** 2); kern.push(v); s += v; } for (let i = 0; i < kern.length; i++) kern[i] /= s; }
+function borra(A){
+  tmp.fill(0);
+  for (let j = 0, q = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, q++) { const v = A[q]; if (v < 1e-4) continue;
+    const a = Math.max(-RK, -i), b = Math.min(RK, COLS - 1 - i); for (let k = a; k <= b; k++) tmp[q + k] += v * kern[k + RK]; }
+  A.fill(0);
+  for (let j = 0, q = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, q++) { const v = tmp[q]; if (v < 1e-4) continue;
+    const a = Math.max(-RK, -j), b = Math.min(RK, ROWS - 1 - j); for (let k = a; k <= b; k++) A[q + k * COLS] += v * kern[k + RK]; }
+}
+function brilhar(ganho){                                 // leva o bloom para os cantos das células
+  for (let n = 0; n < 3; n++) { const A = n === 0 ? bR : n === 1 ? bG : bB, Q = quinas[n]; borra(A);
+    for (let j = 0; j <= ROWS; j++) { const a = Math.max(0, j - 1) * COLS, b = Math.min(ROWS - 1, j) * COLS;
+      for (let i = 0; i <= COLS; i++) { const c = Math.max(0, i - 1), d = Math.min(COLS - 1, i), x = (A[a + c] + A[a + d] + A[b + c] + A[b + d]) * 0.25;
+        Q[j * FC + i] = x < 0.004 ? 0 : ganho * (1 - Math.exp(0.004 - x)); } } }
+}
+
+// ---------- converte luz em letras e pinta; devolve quantas letras há na tela ----------
+function pinta(){
+  const QR = quinas[0], QG = quinas[1], QB = quinas[2]; let k = 0, total = 0;
+  px32.fill(0xFF000000);
+  for (let j = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, k++) {
+    const ms = Math.max(sR[k], sG[k], sB[k]), R = dR[k] + sR[k], G = dG[k] + sG[k], Z = dB[k] + sB[k], mx = Math.max(R, G, Z, 1e-6);
+    const q0 = j * FC + i, q1 = q0 + FC;
+    const r0 = QR[q0], r1 = QR[q0 + 1], r2 = QR[q1], r3 = QR[q1 + 1], g0 = QG[q0], g1 = QG[q0 + 1], g2 = QG[q1], g3 = QG[q1 + 1];
+    const b0 = QB[q0], b1 = QB[q0 + 1], b2 = QB[q1], b3 = QB[q1 + 1];
+    const val = 1 - Math.exp(-1.25 * mx), pos = val * 9.85;
+    let n = pos | 0; if (n > NL - 1) n = NL - 1;
+    const f = n < NL - 1 ? suave(0.6, 1, pos - n) : 0, vazia = n === 0 && f === 0;
+    if (!vazia) total++;
+    const escura = r0 + r1 + r2 + r3 + g0 + g1 + g2 + g3 + b0 + b1 + b2 + b3 < 0.4;     // sem bloom visível
+    if (vazia && escura) continue;
+    // cada célula é uma letra; perto do limiar ela se dissolve na seguinte
+    let mk = letras[n];
+    const est = suave(0.45, 0.70, ms / mx);
+    if (est > 0) {                                       // pontos de luz usam só . + *
+      const e = Math.min(2.999, 0.3 + val * 7.2), h = e | 0, g = suave(0.65, 1, e - h), a0 = 1 - est, M = letras[n], N = letras[Math.min(NL - 1, n + 1)], P = astros[h], Q = astros[h + 1];
+      for (let p = 0; p < AREA; p++) mista[p] = (M[p] * (1 - f) + N[p] * f) * a0 + (P[p] * (1 - g) + Q[p] * g) * est;
+      mk = mista;
+    } else if (f > 0) { const M = letras[n], N = letras[n + 1]; for (let p = 0; p < AREA; p++) mista[p] = M[p] * (1 - f) + N[p] * f; mk = mista; }
+    const lum = 255 * (0.24 + 0.82 * Math.pow(val, 0.85)) / mx, cR = R * lum, cG = G * lum, cB = Z * lum;
+    const x0 = OX + i * CW, y0 = OY + j * CH, xa = x0 < 0 ? -x0 : 0, xb = x0 + CW > W ? W - x0 : CW;
+    for (let y = 0; y < CH; y++) {
+      const Yp = y0 + y; if (Yp < 0 || Yp >= H) continue;
+      if (escura) { let o = (Yp * W + x0 + xa) * 4, p = y * CW + xa; for (let x = xa; x < xb; x++, p++, o += 4) { const a = mk[p]; if (a > 0) { px[o] = cR * a; px[o + 1] = cG * a; px[o + 2] = cB * a; } } continue; }
+      const v = (y + 0.5) / CH;
+      let ra = r0 + (r2 - r0) * v, ga = g0 + (g2 - g0) * v, ba = b0 + (b2 - b0) * v;
+      const rb = (r1 + (r3 - r1) * v - ra) / CW, gb = (g1 + (g3 - g1) * v - ga) / CW, bb = (b1 + (b3 - b1) * v - ba) / CW;
+      ra += rb * (xa + 0.5); ga += gb * (xa + 0.5); ba += bb * (xa + 0.5);
+      let o = Yp * W + x0 + xa, p = y * CW + xa;            // um pixel por escrita (ABGR)
+      if (vazia) for (let x = xa; x < xb; x++, o++) { px32[o] = 0xFF000000 | (ba + 0.5) << 16 | (ga + 0.5) << 8 | (ra + 0.5); ra += rb; ga += gb; ba += bb; }
+      else for (let x = xa; x < xb; x++, p++, o++) { const a = mk[p]; let r = ra + cR * a + 0.5, g = ga + cG * a + 0.5, b = ba + cB * a + 0.5;
+        if (r > 255) r = 255; if (g > 255) g = 255; if (b > 255) b = 255;
+        px32[o] = 0xFF000000 | b << 16 | g << 8 | r; ra += rb; ga += gb; ba += bb; }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return total;
+}
+
+// #################### CENA: um axolote nadando na nossa direção ####################
+/* O que faz reconhecer: cabeça larga com sorriso, olhos pequenos e afastados, e três pares de brânquias em pluma.
+   Corpo e cabeça são esferas e elipsoides numa malha 3x mais fina que as letras, com altura e normal próprias.
+   Nadadeira, brânquias, plantas e bolhas são pontos de luz somados. A onda do nado nasce no pescoço e desce até a
+   cauda (a mesma função, avaliada com atraso). Tudo fecha em ciclos inteiros. */
+const SUB = 3, MX = COLS * SUB, MY = ROWS * SUB, NM = MX * MY, PX = CW / SUB, PY = CH / SUB, Z = S * 1.24, FIO = 3.6;   // Z: tamanho de projeto da cena
+const mA = new Float32Array(NM), mZ = new Float32Array(NM), mX = new Float32Array(NM), mY = new Float32Array(NM), mN = new Float32Array(NM), mS = new Float32Array(NM), mQ = new Float32Array(NM);
+const xDe = i => (OX + (i + 0.5) * PX - CX) / Z, yDe = j => (OY + (j + 0.5) * PY - CY) / Z, iDe = x => (CX + x * Z - OX) / PX - 0.5, jDe = y => (CY + y * Z - OY) / PY - 0.5;
+const ponto = (x, y, m, r, g, b) => deposita(dR, dG, dB, CX + x * Z, CY + y * Z, m, r, g, b);
+const LX = -0.30, LY = -0.46, LZ = 0.836, NADO = 3;       // luz do alto, à esquerda; braçadas por loop
+
+// ---------- espinha: s = 0 no pescoço, 1 na ponta da cauda ----------
+const NS = 76, eX = new Float64Array(NS + 1), eY = new Float64Array(NS + 1), eR = new Float64Array(NS + 1), nX = new Float64Array(NS + 1), nY = new Float64Array(NS + 1);
+const onda = (T, s) => Math.sin(TAU * NADO * T - 5.6 * s) + 0.25 * Math.sin(TAU * T - 2 * s + 1);
+function espinha(T){
+  const bx = 16 * Math.sin(TAU * T + 0.6), by = 13 * Math.sin(TAU * NADO * T * 2 / NADO + 1.2);
+  for (let i = 0; i <= NS; i++) { const s = i / NS;
+    eX[i] = bx + (12 + 122 * Math.pow(s, 1.25)) * onda(T, s) + 95 * s * s; eY[i] = by + 105 - 590 * s + 40 * s * s;
+    eR[i] = 4 + 98 * Math.pow(1 - s, 0.62) * (0.86 + 0.24 * Math.exp(-Math.pow((s - 0.24) / 0.17, 2))) * (1 - 0.30 * suave(0.42, 0.62, s)); }
+  for (let i = 0; i <= NS; i++) { const a = Math.max(0, i - 1), b = Math.min(NS, i + 1), dx = eX[b] - eX[a], dy = eY[b] - eY[a], l = Math.hypot(dx, dy); nX[i] = -dy / l; nY[i] = dx / l; }
+}
+
+// ---------- malha de sólidos ----------
+function bola(x, y, z, r, s, q){                          // guarda, em cada ponto da malha, a superfície mais próxima
+  const a = Math.max(0, Math.ceil(iDe(x - r - FIO))), b = Math.min(MX - 1, Math.floor(iDe(x + r + FIO))), c = Math.max(0, Math.ceil(jDe(y - r - FIO))), d = Math.min(MY - 1, Math.floor(jDe(y + r + FIO)));
+  for (let j = c; j <= d; j++) { const v = yDe(j) - y;
+    for (let i = a; i <= b; i++) { const u = xDe(i) - x, h = Math.sqrt(u * u + v * v); if (h > r + FIO * 0.5) continue;
+      const k = j * MX + i, al = Math.min(1, (r - h) / FIO + 0.5), w = Math.sqrt(Math.max(0, r * r - h * h)), alt = z + w; if (al > mA[k]) mA[k] = al;
+      if (alt > mZ[k]) { const n = Math.max(r, h); mZ[k] = alt; mX[k] = u / n; mY[k] = v / n; mN[k] = w / n; mS[k] = s; mQ[k] = q; } } }
+}
+let malhaR = 0, malhaG = 0, malhaB = 0;
+function pele(nx, ny, nz, luzAgua, som){                  // rosa-claro, vinho na sombra, contraluz azul da água
+  const dif = Math.max(0, nx * LX + ny * LY + nz * LZ), meio = 0.5 + 0.5 * (nx * LX + ny * LY + nz * LZ), beira = (1 - nz) * (1 - nz), d2 = dif * dif, d4 = d2 * d2;
+  const e = (0.04 + 0.30 * meio * meio + 0.98 * dif * (0.25 + 0.75 * dif)) * som * luzAgua, br = 0.42 * d4 * d4 * d4 * d2 * som, az = beira * Math.max(0, 0.5 * nx + 0.8 * ny + 0.15) * 0.55;
+  malhaR = 0.05 + e * 1.42 + beira * 0.16 * som + br; malhaG = 0.012 + e * (0.62 + 0.20 * dif) + br * 0.9 + az * 0.42; malhaB = 0.035 + e * (0.74 + 0.10 * dif) + br * 0.9 + az * 0.80;
+}
+const rede = (x, y, T) => { const a = ruido(y * 0.016 + T * 6, x * 0.013 + 9, 6, 5) - ruido(y * 0.021 - T * 5 + x * 0.006, x * 0.017 + 4, 5, 6); return Math.exp(-a * a * 38); };   // malha de luz da superfície
+function assenta(T, cor){                                    // malha -> células, tapando o que está atrás
+  for (let j = 0, k = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, k++) { let r = 0, g = 0, b = 0, c = 0, agua = -1;
+    for (let v = 0; v < 3; v++) for (let u = 0; u < 3; u++) { const m = (j * 3 + v) * MX + i * 3 + u, a = mA[m]; if (a <= 0) continue; const x = xDe(i * 3 + u); if (agua < 0) agua = rede(xDe(i * 3 + 1), yDe(j * 3 + 1), T); cor(m, x, agua); c += a; r += malhaR * a; g += malhaG * a; b += malhaB * a; }
+    if (c > 0) { const l = 1 - c / 9; dR[k] = dR[k] * l + r / 9; dG[k] = dG[k] * l + g / 9; dB[k] = dB[k] * l + b / 9; } }
+}
+
+// ---------- corpo e patas ----------
+function pata(x, y, a0, lado, T, fase, tam, dobra){
+  let a = a0 + lado * 0.34 * Math.sin(TAU * NADO * T + fase);
+  for (let n = 0; n <= 9; n++) { bola(x, y, -8, (24 - 8 * n / 9) * tam, 0.3, lado); x += 7.5 * tam * Math.cos(a); y += 7.5 * tam * Math.sin(a); }
+  a += lado * (dobra + 0.25 * Math.sin(TAU * NADO * T + fase - 0.9));     // o antebraço chega atrasado
+  for (let n = 0; n <= 7; n++) { bola(x, y, -8, (16 - 2 * n / 7) * tam, 0.3, lado); x += 6.5 * tam * Math.cos(a); y += 6.5 * tam * Math.sin(a); }
+  for (let d = 0; d < 4; d++) { const b = a + (d - 1.5) * 0.52, L = (d === 0 || d === 3 ? 25 : 33) * tam; for (let n = 1; n <= 5; n++) bola(x + L * n / 5 * Math.cos(b), y + L * n / 5 * Math.sin(b), -6, (8.5 - 0.5 * n) * tam, 0.3, lado); }
+}
+function corpo(T){
+  mA.fill(0); mZ.fill(-1e9);
+  for (let l = -1; l <= 1; l += 2) { const i = NS >> 1; pata(eX[i] + nX[i] * l * eR[i] * 0.7, eY[i] + nY[i] * l * eR[i] * 0.7, Math.atan2(nY[i] * l, nX[i] * l) + l * 0.15, l, T, l > 0 ? 2.2 : 2.2 + PI, 1.12, 0.6); }
+  for (let i = NS; i >= 0; i--) bola(eX[i], eY[i], 0, eR[i], i / NS, 0);
+  assenta(T, (m, x, agua) => { const s = mS[m], q = mQ[m], pinta = q === 0 ? suave(0.60, 0.78, ruido(s * 34, mX[m] * 4 + 20, 40, 7)) * mN[m] : 0;
+    pele(mX[m], mY[m], mN[m], 0.80 + 0.55 * agua, (q === 0 ? 0.30 + 0.70 * suave(0.02, 0.24, s) : 0.86) * (1 - 0.18 * s));
+    malhaR *= 1 - 0.30 * pinta; malhaG *= 1 - 0.55 * pinta; malhaB *= 1 - 0.42 * pinta; });
+}
+function bracos(T){                                       // saem de trás das bochechas e remam alternados
+  mA.fill(0); mZ.fill(-1e9);
+  for (let l = -1; l <= 1; l += 2) pata(hx + l * 92, hy + 66, l > 0 ? 0.62 : PI - 0.62, l, T, l > 0 ? 0 : PI, 1.34, 0.35);
+  assenta(T, (m, x, agua) => pele(mX[m], mY[m], mN[m], 0.72 + 0.4 * agua, 0.45 + 0.5 * suave(90, 165, Math.abs(x - hx))));
+}
+// nadadeira: véu translúcido dos dois lados da cauda, com raios e beira clara
+function nadadeira(T){
+  const N = 150, M = 13;
+  for (let j = 0; j < N; j++) { const s = 0.34 + 0.72 * (j + 0.5) / N, f = Math.min(1, s) * NS, i = Math.min(NS - 1, f | 0), g = f - i, u = (s - 0.34) / 0.72, larg = 88 * Math.pow(Math.sin(PI * Math.pow(u, 0.80)), 0.75) + 3;
+    const px0 = eX[i] + (eX[i + 1] - eX[i]) * g + (s > 1 ? (s - 1) * 560 * nY[NS] : 0), py0 = eY[i] + (eY[i + 1] - eY[i]) * g - (s > 1 ? (s - 1) * 560 * nX[NS] : 0), nx = nX[i] + (nX[i + 1] - nX[i]) * g, ny = nY[i] + (nY[i + 1] - nY[i]) * g, i2 = Math.min(NS - 3, Math.max(3, i)), curva = (nX[i2 + 3] - nX[i2 - 3]) * nY[i2] - (nY[i2 + 3] - nY[i2 - 3]) * nX[i2], arco = Math.hypot(eX[i2 + 3] - eX[i2 - 3], eY[i2 + 3] - eY[i2 - 3]);
+    for (let l = -1; l <= 1; l += 2) for (let k = 0; k < M; k++) { const v = (k + 0.5) / M, d = v * larg * (1 + 0.05 * Math.sin(TAU * NADO * T - 13 * s + l)), raio = 0.5 + 0.5 * Math.cos(u * 150 - v * 5), a = 590 * 0.72 / N * larg / M / AREA;
+      const e = a * Math.min(1.6, Math.max(0, 1 + l * d * curva / arco)) * (0.20 + 0.30 * raio * raio + 1.25 * Math.pow(v, 7)) * (0.75 + 0.6 * rede(px0, py0, T)); ponto(px0 + nx * l * d, py0 + ny * l * d, e, 1.15, 0.42, 0.68); } }
+}
+
+// ---------- cabeça ----------
+const RX = 172, RY = 126; let hx = 0, hy = 0, hc = 1, hs = 0;
+function pose(T){ const a = 0.075 * Math.sin(TAU * NADO * T + 0.9) + 0.03 * Math.sin(TAU * T); hc = Math.cos(a); hs = Math.sin(a); hx = eX[0] - 8 * Math.sin(TAU * NADO * T); hy = eY[0] + 78; }
+const tPot = new Float32Array(1000); for (let i = 0; i < 1000; i++) tPot[i] = Math.pow((i + 0.5) / 900, 2.3);
+function cabeca(T){
+  mA.fill(0); const a = Math.max(0, Math.ceil(iDe(hx - 195))), b = Math.min(MX - 1, Math.floor(iDe(hx + 195))), c = Math.max(0, Math.ceil(jDe(hy - 150))), d = Math.min(MY - 1, Math.floor(jDe(hy + 150)));
+  for (let j = c; j <= d; j++) for (let i = a; i <= b; i++) { const x = xDe(i) - hx, y = yDe(j) - hy, u = x * hc + y * hs, v = -x * hs + y * hc, rx = RX * (1 - 0.20 * suave(0, 1, v / RY)), p = Math.abs(u) / rx, q = Math.abs(v) / RY; if (p > 1.1 || q > 1.1) continue; const f = Math.pow(tPot[p * 900 | 0] + tPot[q * 900 | 0], 1 / 2.3), al = (1 - f) * RY / FIO + 0.5; if (al <= 0) continue;
+    const k = j * MX + i, nz = Math.sqrt(Math.max(0, 1 - Math.pow(Math.min(1, f), 2.6))), nx = Math.sign(u) * Math.pow(p, 2.2), ny = Math.sign(v) * Math.pow(q, v > 0 ? 3.2 : 1.7), n = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz + 1e-6);
+    mA[k] = Math.min(1, al); mX[k] = nx * n; mY[k] = ny * n; mN[k] = nz * n; mS[k] = u; mQ[k] = v; }
+  assenta(T, (m, x, agua) => { const u = mS[m], v = mQ[m], au = Math.abs(u);
+    pele(mX[m], mY[m], mN[m], 0.70 + 0.34 * agua, 1);
+    const pinta = v < 10 ? suave(0.64, 0.80, ruido(u * 0.045 + 12, v * 0.05 + 30, 64, 8)) * suave(10, -50, v) * 0.45 : 0, cora = 0.55 * Math.exp(-Math.pow((au - 128) / 26, 2) - Math.pow((v - 30) / 24, 2));
+    malhaG *= (1 - pinta * 0.6) * (1 - cora * 0.55); malhaB *= (1 - pinta * 0.4) * (1 - cora * 0.35); malhaR *= 1 - pinta * 0.3;
+    // sorriso: a linha sobe nas pontas; embaixo dela, o lábio pega luz
+    if (v > -4 && v < 100) { const by = 66 - 46 * au * au / 10000, dist = v - by, dentro = 1 - suave(98, 110, au), boca = Math.exp(-Math.pow(dist / 9.5, 4)) * dentro, labio = Math.exp(-Math.pow((dist - 15) / 8, 2)) * dentro;
+    malhaR = malhaR * (1 - 0.90 * boca) + 0.10 * boca + 0.30 * labio; malhaG = malhaG * (1 - 0.97 * boca) + 0.20 * labio; malhaB = malhaB * (1 - 0.95 * boca) + 0.03 * boca + 0.22 * labio; }
+    if (au < 44 && v > 2 && v < 42) { const nar = Math.exp(-(Math.pow((au - 24) / 5.5, 2) + Math.pow((v - 22) / 5, 2))) * 0.75; malhaR *= 1 - nar; malhaG *= 1 - nar; malhaB *= 1 - nar; }
+    // olhos: pretos, com um aro claro e um ponto de reflexo
+    const e = Math.hypot(au - 112, v + 16); if (e > 48) return; const olho = 1 - suave(22, 27, e), aro = Math.exp(-Math.pow((e - 32) / 5, 2)) * 0.45, X = u - (u < 0 ? -112 : 112) + 8, refl = Math.exp(-(X * X + Math.pow(v + 25, 2)) / 38);
+    malhaR = (malhaR + aro) * (1 - olho) + olho * 0.012 + refl * 1.7; malhaG = (malhaG + aro * 0.8) * (1 - olho) + olho * 0.010 + refl * 1.8; malhaB = (malhaB + aro * 0.85) * (1 - olho) + olho * 0.03 + refl * 1.9; });
+}
+// brânquias: três plumas de cada lado; o cabo curva com atraso e os fios saem dos dois lados
+const BRA = [[-1.10, 205, 0], [-0.54, 226, 0.7], [0.02, 192, 1.4]];   // ângulo (0 = para o lado), comprimento, fase
+function branquias(T){
+  for (let l = -1; l <= 1; l += 2) for (const [ang, L, f] of BRA) {
+    const N = 90; let u = l * (128 - 22 * Math.abs(ang)), v = -34 + ang * 46;
+    for (let j = 0; j < N; j++) { const s = (j + 0.5) / N, td = T - 0.055 * s;
+      const a = ang - 0.42 * s * s + 0.20 * s * Math.sin(TAU * NADO * td + f + (l > 0 ? 0.8 : 0)) + 0.10 * s * Math.sin(TAU * 2 * td + f * 2 + l), ca = Math.cos(a) * l, sa = Math.sin(a), passo = L / N;
+      u += ca * passo; v += sa * passo; const x = hx + u * hc - v * hs, y = hy + u * hs + v * hc, luz = 0.60 + 0.5 * suave(0.2, -0.9, sa) - (l > 0 ? 0.14 : 0);
+      for (let w = -1; w <= 1; w++) ponto(x + w * 5 * -sa, y + w * 5 * ca, passo * 6 / AREA * 1.5 * (1 - 0.55 * s) * luz * 1.35, 1.25, 0.34, 0.50);
+      const F = 43 * Math.pow(Math.sin(PI * Math.pow(0.06 + 0.92 * s, 0.75)), 0.7) + 5;
+      for (let w = -1; w <= 1; w += 2) { const b = Math.atan2(sa, ca) + w * (0.98 + 0.12 * Math.sin(TAU * NADO * td + j * 0.7 + f)), cb = (Math.cos(b) * hc - Math.sin(b) * hs), sb = (Math.cos(b) * hs + Math.sin(b) * hc), fio = 0.5 + 0.5 * Math.cos(j * TAU / 6);
+        for (let k = 0; k < 9; k++) { const q = (k + 0.5) / 9, d = q * F; ponto(x + cb * d, y + sb * d, F / 9 * passo / AREA * (0.16 + 1.25 * q * q) * (0.05 + 1.25 * fio * fio) * luz * 1.45, 1.22, 0.08 + 0.34 * q * q, 0.30 + 0.30 * q); } } } }
+}
+
+// ---------- água ----------
+const plancton = []; for (let i = 0; i < 52; i++) plancton.push({ M: 4 + (rnd() * 4 | 0), x: rnd() * W, y: rnd() * 1430, A: 14 + 46 * rnd(), n: 1 + (rnd() * 3 | 0), f: rnd() * TAU, m: 0.08 + 0.34 * Math.pow(rnd(), 2.4), b: 2 + (rnd() * 4 | 0) });
+const bolhas = []; for (let i = 0; i < 4; i++) for (let k = 0, y = rnd() * 1500, f = rnd() * TAU, r = 13 + 15 * rnd(); k < 3; k++) bolhas.push({ x: [95, 965, 215, 880][i], y: y + k * 500, r, f, n: 1 + i % 2 });   // filas de 3 iguais: cada uma ocupa o lugar da seguinte
+const folhas = []; for (let i = 0; i < 26; i++) { const l = i % 2 ? 1 : -1, d = Math.pow(rnd(), 0.8); folhas.push({ x: l * (545 - 330 * d), h: 90 + 250 * (1 - d) * (0.6 + 0.5 * rnd()), w: 7 + 6 * rnd(), f: rnd() * TAU, m: 0.10 + 0.14 * rnd(), c: rnd() }); }
+function agua(T){
+  for (const g of plancton) for (let i = 0; i < g.M; i++) { let y = g.y - (i + T) * 1430 / g.M; y -= Math.floor(y / 1430) * 1430; const u = TAU * y / 1430; deposita(sR, sG, sB, g.x + g.A * Math.sin(g.n * u + g.f), y - 40, g.m * (0.7 + 0.3 * Math.sin(g.b * u * 3 + g.f)), 0.45, 0.85, 0.95); }
+  for (const p of folhas) { const N = Math.ceil(p.h / 5); for (let j = 0; j < N; j++) { const s = (j + 0.5) / N, x = 540 + p.x + (p.x > 0 ? -1 : 1) * 46 * s * s * p.c + 58 * s * s * Math.sin(TAU * T - 1.6 * s + p.f) + 9 * s * Math.sin(TAU * 2 * T - 3 * s + p.f * 2), y = 1356 - p.h * s, w = p.w * (1 - s) + 1.5;
+    for (let k = -1; k <= 1; k++) deposita(dR, dG, dB, x + k * w * 0.7, y, 5 * w / AREA * p.m * 2.6 * (0.5 + 0.7 * s) * (k < 0 ? 1.25 : k ? 0.6 : 0.9), 0.05 + 0.10 * p.c, 0.62, 0.42 - 0.16 * p.c); } }
+}
+function bolhinhas(T){
+  for (const b of bolhas) { let y = b.y - T * 500; y -= Math.floor(y / 1500) * 1500; const u = TAU * y / 1500, x = b.x + 22 * Math.sin(b.n * 2 * u + b.f), r = b.r;
+    for (let i = 0; i < 30; i++) { const a = i / 30 * TAU, l = 0.16 + 0.55 * Math.pow(Math.max(0, -Math.cos(a - 0.85)), 2) + 0.28 * Math.pow(Math.max(0, Math.cos(a - 0.85)), 3); deposita(dR, dG, dB, x + r * Math.cos(a), y - 75 + r * Math.sin(a), l * r * TAU / 30 / CW * 1.5, 0.42, 0.88, 1); }
+    deposita(sR, sG, sB, x - r * 0.4, y - 75 - r * 0.42, 0.7, 0.8, 0.97, 1); }
+}
+const tSen = new Float32Array(4097); for (let i = 0; i <= 4096; i++) tSen[i] = Math.sin(i / 4096 * TAU);
+function sen(x){ x = (x / TAU + 64) * 4096; const i = x | 0, k = i & 4095; return tSen[k] + (tSen[k + 1] - tSen[k]) * (x - i); }
+const feixe = new Float32Array(FC * (ROWS + 1)), feixeP = new Float32Array(FC * (ROWS + 1));
+for (let j = 0, o = 0; j <= ROWS; j++) for (let i = 0; i <= COLS; i++, o++) { const x = (OX + i * CW - W / 2) / (W / 2), y = (OY + j * CH) / H; feixe[o] = Math.pow(Math.max(0, 1 - y * 1.05), 1.4) * Math.max(0, 1 - x * x); feixeP[o] = x + 0.42 * y; }
+function quadro(t){
+  const T = t / DUR;
+  for (const A of [dR, dG, dB, sR, sG, sB]) A.fill(0);
+  espinha(T); pose(T);
+  agua(T); nadadeira(T); corpo(T); branquias(T); bracos(T); cabeca(T); bolhinhas(T);
+  for (let k = 0; k < NC; k++) { const w = 0.34 * suave(0.45, 1.5, Math.max(dR[k], dG[k], dB[k])); bR[k] = dR[k] * w; bG[k] = dG[k] * w * 0.8; bB[k] = dB[k] * w; }
+  brilhar(120);
+  // luz que entra pelo alto: feixes azuis que somem antes do fundo e das bordas
+  const v1 = 0.9 * Math.sin(TAU * T), v2 = 1.1 * Math.sin(TAU * T + 1.3) - 1;
+  for (let o = 0; o < feixe.length; o++) { const f = feixe[o]; if (f <= 0) continue; const e = f * (0.55 + 0.45 * sen(feixeP[o] * 9 + v1) * sen(feixeP[o] * 5.3 - v2)); quinas[0][o] += 2 * e; quinas[1][o] += 17 * e; quinas[2][o] += 30 * e; }
+  pinta();
+}
+
+// #################### CONTROLE: não mexer ####################
+let auto = true, ultimo = -1, inicio = null;
+window.desenhar = function(t){ auto = false; t = Number(t) || 0; quadro(((t % DUR) + DUR) % DUR); };
+function passo(agora){
+  if (!auto) return;
+  if (inicio === null) inicio = agora;
+  const f = Math.floor((agora - inicio) * FPS / 1000 + 1e-3) % (DUR * FPS);
+  if (f !== ultimo) { ultimo = f; quadro(f / FPS); }
+  requestAnimationFrame(passo);
+}
+for (let i = 0; i < 8; i++) quadro(i * DUR / 8);         // aquece o código antes de animar
+quadro(0);
+requestAnimationFrame(passo);
+})();
+</script>
+</body>
+</html>

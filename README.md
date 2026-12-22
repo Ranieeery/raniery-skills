@@ -5,8 +5,13 @@ Minhas skills para agentes de código.
 ## Estrutura
 
 - `skills/`: skills próprias, uma pasta por skill, cada uma com seu `SKILL.md`.
+- `themes/`: animações prontas em arte ASCII. Abra o HTML no navegador.
 - `_reference/`: skills de terceiros para consulta. Fica fora do git.
 - `REFERENCES.md`: links e versões das skills consultadas.
+
+## Skills
+
+- [`ascii-animation`](skills/ascii-animation/SKILL.md): cria animações em arte ASCII num HTML único, em loop perfeito, e confere o resultado num navegador.
 
 ## Instalar
 

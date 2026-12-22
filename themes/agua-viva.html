@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Água-viva ASCII</title>
+<script>
+// ============ ENQUADRAMENTO (também pela URL: ?cx=540&cy=400&s=1) ============
+var CENTRO_X = 540;   // centro do sino, em px
+var CENTRO_Y = 400;   // centro do sino, em px
+var ESCALA   = 1;     // 1 = sino com ~55% da largura da tela
+// =============================================================================
+</script>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center}
+  canvas{display:block;max-width:100vw;max-height:100vh}
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1350"></canvas>
+<script>
+(function(){
+'use strict';
+/* COMO FUNCIONA
+   Sino, braços e tentáculos são superfícies e curvas contínuas em 3D. Pontos bem próximos sobre
+   elas somam luz nas células (posição em sub-célula); como a luz só se soma, o corpo é translúcido
+   e o contorno do sino fica mais claro sozinho. Só no fim a luz de cada célula vira letra.
+   Todo movimento é função periódica de t: ciclos inteiros em 8 s (o pulso, 4 ciclos). */
+
+const q = new URLSearchParams(location.search);
+const num = (k, d) => { const v = parseFloat(q.get(k)); return Number.isFinite(v) ? v : d; };
+const CX = num('cx', CENTRO_X), CY = num('cy', CENTRO_Y);
+const S = Math.max(0.05, num('s', ESCALA));
+
+const W = 1080, H = 1350, CW = 11, CH = 13, DUR = 8, FPS = 30;
+const COLS = 99, ROWS = 104, OX = -4, OY = -1, NC = COLS * ROWS;
+const PI = Math.PI, TAU = PI * 2;
+const ctx = document.getElementById('c').getContext('2d', { alpha: false });
+const img = ctx.createImageData(W, H), px = img.data, px32 = new Uint32Array(px.buffer);
+
+let semente = 7411;
+function rnd(){ semente = (semente + 0x6D2B79F5) | 0; let a = semente;
+  a = Math.imul(a ^ a >>> 15, a | 1); a ^= a + Math.imul(a ^ a >>> 7, a | 61);
+  return ((a ^ a >>> 14) >>> 0) / 4294967296; }
+const suave = (a, b, x) => { x = (x - a) / (b - a); x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); };
+
+// ---------- letras ----------
+const RAMPA = ' .:-=+*#%@', NL = RAMPA.length;
+const cv = document.createElement('canvas'); cv.width = CW; cv.height = CH;
+const cg = cv.getContext('2d', { willReadFrequently: true });
+cg.font = 'bold 14px Consolas, Menlo, "DejaVu Sans Mono", "Courier New", monospace';
+cg.textAlign = 'center'; cg.textBaseline = 'alphabetic'; cg.fillStyle = '#fff';
+function mascara(ch){
+  cg.clearRect(0, 0, CW, CH);
+  const m = cg.measureText(ch);
+  const y = ch === ' ' ? 10 : CH / 2 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2 + (ch === '.' ? 1.5 : 0);
+  cg.fillText(ch, CW / 2, Math.round(y));
+  const d = cg.getImageData(0, 0, CW, CH).data, a = new Float32Array(CW * CH);
+  for (let i = 0; i < a.length; i++) a[i] = d[i * 4 + 3] / 255;
+  return a;
+}
+const letras = [...RAMPA].map(mascara);
+const tracos = ['|', '/', '\\', '(', ')'].map(mascara), pesoT = new Float32Array(5), mista = new Float32Array(CW * CH);
+
+// ---------- ritmo ----------
+// contração do sino, período de 2 s: fecha em ~0,55 s, abre devagar; suave em todo ponto
+const NT = 2048, tabC = new Float32Array(NT + 1), tabL = new Float32Array(NT + 1);
+function pulso(p, K){ const g = 0.25 + Math.atan(K * Math.tan(PI * (p - Math.round(p)))) / PI; return 0.5 - 0.5 * Math.cos(TAU * g); }
+for (let i = 0; i <= NT; i++) { tabC[i] = pulso((i % NT) / NT - 0.3, 2.1); tabL[i] = pulso((i % NT) / NT - 0.38, 1.5); }
+function le(T, t){ let a = t * 0.5; a = (a - Math.floor(a)) * NT; const i = a | 0; return T[i] + (T[i + 1] - T[i]) * (a - i); }
+const contrai = t => le(tabC, t), impulso = t => le(tabL, t);
+// onda de luz: nasce no topo (caminho 0), chega à borda (1) e segue pelos tentáculos (até 4)
+const tabO = new Float32Array(NT + 1);
+for (let i = 0; i <= NT; i++) tabO[i] = Math.exp(5.5 * (Math.cos(TAU * i / NT) - 1));
+const onda = (t, c) => le(tabO, t - 0.45 - c * 0.80);
+
+// cor: ciano -> violeta -> rosa -> ciano, contínua e periódica
+const PAL = [[0.02, 0.86, 1.0], [0.46, 0.20, 1.0], [1.0, 0.16, 0.62]], NPAL = 768, pal = new Float32Array((NPAL + 1) * 3);
+for (let i = 0; i <= NPAL; i++) { const x = (i % NPAL) / NPAL * 3, a = x | 0, f = suave(0, 1, x - a);
+  for (let c = 0; c < 3; c++) pal[i * 3 + c] = PAL[a][c] + (PAL[(a + 1) % 3][c] - PAL[a][c]) * f
+    - (a === 2 && c < 2 ? 0.20 : 0) * Math.sin(PI * f) ** 2; }        // rosa -> ciano sem passar por cinza
+let kR = 0, kG = 0, kB = 0;
+function cor(u){ const i = ((u - Math.floor(u)) * NPAL | 0) * 3; kR = pal[i]; kG = pal[i + 1]; kB = pal[i + 2]; }
+
+// ---------- campos por célula ----------
+const novo = () => new Float32Array(NC);
+const dR = novo(), dG = novo(), dB = novo();                                  // superfícies
+const tR = novo(), tG = novo(), tB = novo(), tC = novo(), tS = novo(), tK = novo(), tW = novo(); // linhas: luz e direção
+const fR = novo(), fG = novo(), fB = novo();                                  // fundo
+const bR = novo(), bG = novo(), bB = novo(), tmp = novo();
+const FC = COLS + 1, quinas = [0, 1, 2].map(() => new Float32Array(FC * (ROWS + 1)));
+const zerar = [dR, dG, dB, tR, tG, tB, tC, tS, tK, tW, fR, fG, fB];
+
+function deposita(A, G, Z, x, y, m, r, g, b, nitido){
+  let u = (x - OX) / CW - 0.5, v = (y - OY) / CH - 0.5;
+  if (!(u >= 0 && v >= 0 && u < COLS - 1 && v < ROWS - 1)) return;
+  const i = u | 0, j = v | 0;
+  u -= i; v -= j;
+  if (nitido) { u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v); }
+  const k = j * COLS + i, a = (1 - u) * (1 - v) * m, c = u * (1 - v) * m, d = (1 - u) * v * m, e = u * v * m;
+  A[k] += a * r; G[k] += a * g; Z[k] += a * b;
+  A[k + 1] += c * r; G[k + 1] += c * g; Z[k + 1] += c * b;
+  A[k + COLS] += d * r; G[k + COLS] += d * g; Z[k + COLS] += d * b;
+  A[k + COLS + 1] += e * r; G[k + COLS + 1] += e * g; Z[k + COLS + 1] += e * b;
+}
+function linha(x, y, m, c2, s2, cu){                 // ponto de tentáculo: guarda também direção e curvatura
+  let u = (x - OX) / CW - 0.5, v = (y - OY) / CH - 0.5;
+  if (!(u >= 0 && v >= 0 && u < COLS - 1 && v < ROWS - 1)) return;
+  const i = u | 0, j = v | 0;
+  u -= i; v -= j; u = u * u * (3 - 2 * u); u = u * u * (3 - 2 * u);
+  for (let n = 0; n < 4; n++) {
+    const k = j * COLS + i + (n & 1) + (n >> 1) * COLS, w = (n & 1 ? u : 1 - u) * (n >> 1 ? v : 1 - v) * m;
+    tR[k] += w * kR; tG[k] += w * kG; tB[k] += w * kB; tW[k] += w; tC[k] += w * c2; tS[k] += w * s2; tK[k] += w * cu;
+  }
+}
+
+// ---------- câmera e corpo ----------
+const YO = 46;                                        // eixo do sino em relação ao centro do enquadramento
+const inclina = t => 0.085 * Math.sin(TAU * t / 8 + 0.5) + 0.018 * Math.sin(TAU * t / 4 + 1.1);
+const altura = t => -30 * impulso(t) + 13 + 7 * Math.sin(TAU * t / 8 + 2.2);
+const deriva = t => 13 * Math.sin(TAU * t / 8 - 0.4);
+const guinada = t => 0.24 * Math.sin(TAU * t / 8 + 1.9);
+const raio = c => 302 - 60 * c, alto = c => 196 + 52 * c, abre = c => (99 + 16 * c) * PI / 180;
+let sT = 0, cT = 1;                                    // inclinação da câmera
+let X = 0, Y = 0;
+function projeta(x, y, z, co, si, dx, dy){             // corpo -> tela
+  const v = y * cT + z * sT + YO;
+  X = CX + S * (x * co - v * si + dx); Y = CY + S * (x * si + v * co + dy);
+}
+
+// ---------- sino ----------
+const GOMOS = 16, NV = Math.ceil(130 * Math.max(1, S)), NTH = Math.ceil(384 * Math.max(1, S));
+const thC = new Float32Array(NTH), thS = new Float32Array(NTH), thG = new Float32Array(NTH), thF = new Float32Array(NTH), thL = new Float32Array(NTH), thO = new Float32Array(NTH);
+// um anel do sino: laço mais pesado do quadro, por isso isolado e só com contas simples
+function anel(ro, yc, ond, v, base, nerv, refl, m0, r, g, b, co, si, ox, oy){
+  const A = dR, G = dG, Z = dB, sco = S * co, ssi = S * si, st = sT, ct = cT * ond;
+  for (let i = 0; i < NTH; i++) {
+    const z = thS[i], o = thO[i], k = ro * (1 + 0.018 * o * v), xl = k * thC[i], vl = yc + ct * (thF[i] + 15 * o) + k * z * st;
+    let u = (xl * sco - vl * ssi + ox - OX) / CW - 0.5, w = (xl * ssi + vl * sco + oy - OY) / CH - 0.5;
+    if (!(u >= 0 && w >= 0 && u < COLS - 1 && w < ROWS - 1)) continue;
+    const ii = u | 0, jj = w | 0, q = jj * COLS + ii; u -= ii; w -= jj;
+    const m = m0 * (0.76 + 0.24 * z) * (base + nerv * thG[i] + refl * thL[i]);       // a parede de trás é mais fraca
+    const m1 = u * w * m, m2 = w * m - m1, m3 = u * m - m1, m4 = m - m1 - m2 - m3;
+    A[q] += m4 * r; G[q] += m4 * g; Z[q] += m4 * b;
+    A[q + 1] += m3 * r; G[q + 1] += m3 * g; Z[q + 1] += m3 * b;
+    A[q + COLS] += m2 * r; G[q + COLS] += m2 * g; Z[q + COLS] += m2 * b;
+    A[q + COLS + 1] += m1 * r; G[q + COLS + 1] += m1 * g; Z[q + COLS + 1] += m1 * b;
+  }
+}
+function sino(t, co, si, dx, dy, yaw){
+  const T = t / DUR;
+  for (let i = 0; i < NTH; i++) {
+    const a = i / NTH * TAU, l = a - yaw;
+    thC[i] = Math.cos(a); thS[i] = Math.sin(a);
+    const c = 0.5 + 0.5 * Math.cos(GOMOS * l);
+    thG[i] = c * c * c * (0.30 + 0.70 * suave(-0.35, 0.35, thS[i]));                                // canal claro entre os gomos
+    thO[i] = Math.cos(GOMOS * l);
+    thF[i] = Math.sin(3 * l + TAU * T * 4) * 5 + Math.sin(7 * l - TAU * T * 4 + 1) * 3.5;   // franja ondulando
+    const h = a - 2.15; thL[i] = Math.exp(-h * h / 0.16);              // reflexo alto, à esquerda e à frente
+  }
+  const dA = S * S * TAU / NTH / (CW * CH);
+  for (let j = 0; j < NV; j++) {
+    const v = (j + 0.5) / NV, c = contrai(t - 0.13 * v), A = raio(c), Hs = alto(c), fm = abre(c), f = v * fm;
+    const ro = A * Math.sin(f), yy = -Hs * Math.cos(f);
+    const ds = Math.hypot(A * Math.cos(f), Hs * Math.sin(f)) * fm / NV;
+    const lu = onda(t, v), m0 = ro * ds * dA;
+    cor(T - 0.13 * v);
+    const r = kR, g = kG, b = kB;
+    const topo = 0.30 * Math.exp(-(v / 0.34) * (v / 0.34)), borda = Math.exp(-Math.pow((1 - v) / 0.036, 2)), saia = suave(0.62, 1, v);
+    const base = 0.045 + topo + 0.05 * saia + 1.9 * borda, nerv = 0.62 * suave(0.08, 0.40, v) * (0.75 + 0.5 * saia);
+    const refl = 0.38 * Math.exp(-Math.pow((v - 0.42) / 0.13, 2)), ond = saia * saia;
+    anel(ro, yy * cT + YO, ond, v, base * (0.70 + 0.85 * lu) + 0.10 * lu, nerv * (0.70 + 0.85 * lu), refl, m0, r, g, b, co, si, CX + S * dx, CY + S * dy);
+  }
+  // parede interna: cúpula menor e mais apagada, que dá espessura ao corpo
+  const V2 = NV >> 1, T2 = NTH >> 1;
+  for (let j = 0; j < V2; j++) {
+    const v = (j + 0.5) / V2, c = contrai(t - 0.13 * v - 0.05), f = v * PI * 0.5, A = raio(c) * 0.86, Hs = alto(c) * 0.66;
+    const ro = A * Math.sin(f), yy = -Hs * Math.cos(f) + 6, ds = Math.hypot(A * Math.cos(f), Hs * Math.sin(f)) * PI / 2 / V2;
+    cor(T - 0.10 - 0.08 * v);
+    const m = ro * ds * dA * 2 * 0.07 * (0.7 + 0.9 * onda(t, v + 0.1)), r = kR, g = kG, b = kB;
+    for (let i = 0; i < T2; i++) { projeta(ro * thC[i * 2], yy, ro * thS[i * 2], co, si, dx, dy); deposita(dR, dG, dB, X, Y, m, r, g, b, false); }
+  }
+}
+
+// miolo: quatro formas arredondadas, com aro mais claro
+function miolo(t, co, si, dx, dy, yaw){
+  const c = contrai(t - 0.1), R = 118 - 22 * c;
+  for (let n = 0; n < 4; n++) {
+    const a = 0.44 + n * PI / 2 + yaw;
+    projeta(R * Math.cos(a), -alto(c) * 0.30, R * Math.sin(a) * 1.15, co, si, dx, dy);
+    const x0 = X, y0 = Y, rx = (42 - 5 * c) * S, ry = (32 + 3 * c) * S;
+    cor(t / DUR - 0.02 + 0.06);
+    const m = (1.65 + 0.16 * Math.sin(TAU * t / 4 + n * 1.7)) * (0.72 + 0.7 * onda(t, 0.45)) * (0.88 + 0.12 * Math.sin(a));
+    const r = 0.45 + 0.55 * kR, g = 0.45 + 0.55 * kG, b = 0.45 + 0.55 * kB;
+    const i0 = Math.max(0, Math.floor((x0 - 2 * rx - OX) / CW)), i1 = Math.min(COLS - 1, Math.ceil((x0 + 2 * rx - OX) / CW));
+    const j0 = Math.max(0, Math.floor((y0 - 2 * ry - OY) / CH)), j1 = Math.min(ROWS - 1, Math.ceil((y0 + 2 * ry - OY) / CH));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const ex = OX + (i + 0.5) * CW - x0, ey = OY + (j + 0.5) * CH - y0, u = (ex * co + ey * si) / rx, v = (-ex * si + ey * co) / ry;
+      const d = Math.sqrt(u * u + v * v); if (d > 1.9) continue;
+      const w = m * (Math.exp(-Math.pow((d - 0.82) / 0.23, 2)) + 0.22 * (1 - suave(0.5, 1.1, d))), k = j * COLS + i;
+      const vela = 1 - 0.62 * (1 - suave(0.85, 1.55, d));          // o miolo encobre em parte o que está atrás
+      dR[k] = dR[k] * vela + w * r; dG[k] = dG[k] * vela + w * g; dB[k] = dB[k] * vela + w * b;
+    }
+  }
+}
+
+// ---------- braços: fitas largas, torcidas e rendadas ----------
+const bracos = [0, 1, 2, 3].map(n => ({ a: 0.75 + n * PI / 2, L: [560, 490, 530, 460][n], f: rnd() * TAU, g: rnd() * TAU, n: [1, 2, 1, 2][n], tw: n % 2 ? 1 : -1 }));
+function braco(b, t, yaw){
+  const NS = Math.ceil(190 * Math.max(1, S)), NW = Math.ceil(17 * Math.max(1, S)), T = t / DUR;
+  for (let j = 0; j < NS; j++) {
+    const s = (j + 0.5) / NS, td = t - s * 1.15, c = contrai(td - 0.1), an = b.a + yaw;
+    const abr = 34 + 104 * s - 16 * c * (1 - s), am = 40 * s * (0.4 + 0.6 * s);
+    const x0 = abr * Math.cos(an) + am * Math.sin(TAU * b.n * T - 5.2 * s + b.f) + 9 * s * Math.sin(TAU * 4 * T - 9 * s + b.g);
+    const z0 = abr * Math.sin(an) + am * Math.cos(TAU * b.n * T - 4.4 * s + b.g);
+    const y0 = -40 + b.L * s * (1 - 0.05 * contrai(td));
+    const tw = b.tw * 6.6 * s + b.f + 0.55 * Math.sin(TAU * T * b.n - 3 * s + b.g), ct = Math.cos(tw), st = Math.sin(tw);
+    const larg = (56 * Math.sqrt(Math.max(0, 1 - s)) + 6) * suave(-0.12, 0.16, s);
+    const si = Math.sin(inclina(td)), co = Math.cos(inclina(td)), dx = deriva(td), dy = altura(t - s * 0.45);
+    cor(T - 0.16 - 0.16 * s); const r = kR, g = kG, bb = kB;
+    const lu = onda(t, 0.9 + s * 2.2), dm = S * S * (b.L / NS) * (2 * larg / NW) / (CW * CH) * (1 - 0.55 * s) * suave(0.05, 0.33, s);
+    for (let i = 0; i < NW; i++) {
+      const w = (i + 0.5) / NW * 2 - 1, aw = Math.abs(w), rufo = 13 * aw * aw * Math.sin(s * 46 - TAU * 4 * T + b.f + (w > 0 ? 1.9 : 0));
+      const larga = w * larg * (1 + 0.16 * Math.sin(s * 31 + b.g + (w > 0 ? 0 : 2.2) - TAU * 2 * T));
+      projeta(x0 + larga * ct + rufo * st, y0 + 6 * aw * Math.sin(s * 40 + w * 2), z0 + larga * st - rufo * ct, co, si, dx, dy);
+      const renda = 0.5 + 0.5 * Math.sin(s * 52 + w * 4.2 + b.f) ;
+      deposita(dR, dG, dB, X, Y, dm * (0.14 + 0.95 * aw * aw * aw + 0.38 * renda * renda) * (0.75 + 1.1 * lu), r, g, bb, false);
+    }
+  }
+}
+
+// ---------- tentáculos ----------
+const NTE = 30, tent = [];
+for (let i = 0; i < NTE; i++) tent.push({ a: (i + 0.5 + (rnd() - 0.5) * 0.5) / NTE * TAU, L: 618 + 95 * rnd(), e: 0.60 + 0.36 * rnd(),
+  n: 1 + i % 3, k: 4.6 + 2.6 * rnd(), f: rnd() * TAU, A: 26 + 20 * rnd(),
+  n2: 4 + (i * 2) % 5, k2: 9 + 4 * rnd(), f2: rnd() * TAU, A2: 8 + 8 * rnd(), d: rnd() * 0.35, g: rnd() * TAU, m: 0.8 + 0.4 * rnd() });
+for (const e of tent) e.L -= 75 * Math.sin(e.a);      // os da frente nascem mais baixo na tela
+const NP = Math.ceil(150 * Math.max(1, S)), cX = new Float32Array(NP + 1), cY = new Float32Array(NP + 1), cZ = new Float32Array(NP + 1);
+function tentaculo(e, t){
+  const T = t / DUR;
+  for (let j = 0; j <= NP; j++) {
+    const s = j / NP, td = t - s * (1.25 + e.d), c = contrai(td - 0.13), an = e.a + guinada(td), fm = abre(c);
+    const ro = raio(c) * Math.sin(fm) * (1 + (e.e - 1) * suave(0, 0.75, s)), env = s * (0.45 + 0.55 * s);
+    const x = ro * Math.cos(an) + env * e.A * Math.sin(TAU * e.n * T - e.k * s + e.f)
+            + s * s * e.A2 * Math.sin(TAU * e.n2 * T - e.k2 * s + e.f2)                       // chicote na ponta
+            - 26 * env * (contrai(td - e.d) - 0.4) * Math.cos(an);
+    const z = ro * Math.sin(an) + env * e.A * Math.sin(TAU * e.n * T - e.k * s + e.g);
+    const c0 = contrai(t - 0.13 - s * 0.35), y = -alto(c0) * Math.cos(abre(c0)) + 8 + e.L * s * (1 - 0.05 * c);
+    const r = inclina(td), h = altura(t - s * 0.5);
+    projeta(x, y, z, Math.cos(r), Math.sin(r), deriva(td), h); cX[j] = X; cY[j] = Y; cZ[j] = z;
+  }
+  for (let j = 0; j < NP; j++) {
+    const s = (j + 0.5) / NP, dx = cX[j + 1] - cX[j], dy = cY[j + 1] - cY[j], l2 = dx * dx + dy * dy + 1e-9, l = Math.sqrt(l2);
+    const a = Math.max(0, j - 4), b = Math.min(NP, j + 5), h = (b - a) / 2, mid = (a + b) >> 1;
+    const hy = Math.max(4, Math.abs(cY[b] - cY[a]) / 2), curva = (cX[a] + cX[b] - cX[mid] * 2) / (hy * hy) * S;
+    cor(T - 0.15 - 0.20 * suave(0, 0.22, s) - 0.20 * s);
+    const frente = 0.72 + 0.28 * Math.max(-1, Math.min(1, cZ[j] / 200));
+    const m = l / CH * e.m * frente * (0.62 - 0.27 * s) * (1 - suave(0.86, 1, s) * 0.9) * (0.70 + 1.9 * onda(t, 1 + 3 * s + e.d));
+    linha((cX[j] + cX[j + 1]) / 2, (cY[j] + cY[j + 1]) / 2, m, (dy * dy - dx * dx) / l2, 2 * dx * dy / l2, curva);
+  }
+}
+
+// ---------- águas-vivas distantes ----------
+const longe = [ { x: 142, y: 208, R: 47, n: 3, f: 0.2, c: [0.24, 0.42, 0.80], m: 0.33 },
+  { x: 948, y: 742, R: 58, n: 5, f: 0.55, c: [0.42, 0.30, 0.78], m: 0.33 }, { x: 118, y: 1010, R: 36, n: 3, f: 0.8, c: [0.22, 0.46, 0.68], m: 0.27 } ];
+function distante(g, t){
+  const T = t / DUR, p = d => contrai(2 * (g.n * T + g.f - d));
+  const x0 = g.x + 9 * Math.sin(TAU * (T + g.f)), y0 = g.y + 8 * Math.cos(TAU * (T + g.f)) - 7 * impulso(2 * (g.n * T + g.f)), an = 0.14 * Math.sin(TAU * T + g.f * 9);
+  const co = Math.cos(an), si = Math.sin(an);
+  const poe = (x, y, m, nit) => deposita(fR, fG, fB, x0 + x * co - y * si, y0 + x * si + y * co, m, g.c[0], g.c[1], g.c[2], nit);
+  for (let j = 0; j < 16; j++) { const v = (j + 0.5) / 16, c = p(0.05 * v), f = v * abre(c), A = g.R * (1 - 0.2 * c), Hs = g.R * (0.68 + 0.18 * c);
+    const ro = A * Math.sin(f), y = -Hs * Math.cos(f), m = ro * TAU / 40 * Math.hypot(A * Math.cos(f), Hs * Math.sin(f)) * abre(c) / 16 / (CW * CH);
+    for (let i = 0; i < 40; i++) { const a = i / 40 * TAU; poe(ro * Math.cos(a), y + ro * Math.sin(a) * 0.3, m * g.m * (0.35 + 0.5 * Math.exp(-v * v * 9) + 0.6 * v * v * v), false); } }
+  for (let i = 0; i < 6; i++) { const L = g.R * (2.1 + 0.5 * Math.sin(i * 2.3));
+    for (let j = 0; j < 28; j++) { const s = j / 28, c = p(0.05 + 0.35 * s);
+      poe((i - 2.5) / 2.6 * g.R * (0.86 - 0.16 * c) * (1 - 0.3 * s) + 7 * s * Math.sin(TAU * g.n * T - 4 * s + i * 1.4), g.R * (0.15 + 0.1 * c) + L * s, L / 28 / CH * g.m * 0.55 * (1 - 0.8 * s), true); } }
+}
+
+// ---------- plâncton: filas de pontos iguais; em 8 s cada um chega ao lugar do seguinte ----------
+const PER = 1430, plancton = [];
+for (let i = 0; i < 46; i++) { const M = 5 + (rnd() * 4 | 0); plancton.push({ M, x: rnd() * W, y: rnd() * PER, f: rnd() * TAU, n: 1 + (rnd() * 3 | 0), A: 40 + 90 * rnd(),
+  m: 0.12 + 0.34 * Math.pow(rnd(), 2.5), c: rnd() < 0.6 ? [0.30, 0.62, 0.95] : [0.58, 0.44, 0.95], b: 3 + (rnd() * 6 | 0) }); }
+function plantar(t){
+  const T = t / DUR, bx = CX + S * deriva(t), by = CY + S * 190;
+  for (const g of plancton) for (let i = 0; i < g.M; i++) {
+    let y = g.y - (i + T) * PER / g.M; y -= Math.floor(y / PER) * PER;
+    const u = TAU * y / PER; let x = g.x + g.A * Math.sin(g.n * u + g.f), yy = y - 40;
+    const ex = x - bx, ey = yy - by, d = Math.sqrt(ex * ex + ey * ey + 900);
+    const forca = 46 * S * Math.exp(-d * d / (430 * 430 * S * S)) * impulso(t - 0.08 - d / S * 0.0011);   // jato da contração
+    x += ex / d * forca; yy += (ey / d * 0.6 + 0.5) * forca;
+    deposita(fR, fG, fB, x, yy, g.m * (0.62 + 0.38 * Math.sin(g.b * u + g.f)), g.c[0], g.c[1], g.c[2], true);
+  }
+}
+
+// ---------- bloom ----------
+const RK = 8, kern = []; { let s = 0; for (let i = -RK; i <= RK; i++) { const v = Math.exp(-0.5 * (i / 3) ** 2); kern.push(v); s += v; } for (let i = 0; i < kern.length; i++) kern[i] /= s; }
+function borra(A){
+  tmp.fill(0);
+  for (let j = 0, q = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, q++) { const v = A[q]; if (v < 1e-5) continue;
+    const a = Math.max(-RK, -i), b = Math.min(RK, COLS - 1 - i); for (let k = a; k <= b; k++) tmp[q + k] += v * kern[k + RK]; }
+  A.fill(0);
+  for (let j = 0, q = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, q++) { const v = tmp[q]; if (v < 1e-5) continue;
+    const a = Math.max(-RK, -j), b = Math.min(RK, ROWS - 1 - j); for (let k = a; k <= b; k++) A[q + k * COLS] += v * kern[k + RK]; }
+}
+
+// ---------- um quadro ----------
+function quadro(t){
+  for (const A of zerar) A.fill(0);
+  const cam = 0.34 + 0.05 * Math.sin(TAU * t / 8 + 0.9); sT = Math.sin(cam); cT = Math.cos(cam);
+  const r = inclina(t), co = Math.cos(r), si = Math.sin(r), dx = deriva(t), dy = altura(t), yaw = guinada(t);
+  plantar(t);
+  for (const g of longe) distante(g, t);
+  for (const e of tent) tentaculo(e, t);
+  for (const b of bracos) braco(b, t, yaw);
+  sino(t, co, si, dx, dy, yaw);
+  miolo(t, co, si, dx, dy, yaw);
+
+  for (let k = 0; k < NC; k++) {
+    bR[k] = Math.min(1.5, dR[k]) * 0.62 + tR[k] * 0.30; bG[k] = Math.min(1.5, dG[k]) * 0.62 + tG[k] * 0.30; bB[k] = Math.min(1.5, dB[k]) * 0.62 + tB[k] * 0.30;
+  }
+  // azul-escuro só em volta dela, somado ao bloom; chega a zero antes das bordas
+  const resp = 1 + 0.10 * impulso(t - 0.1), ax = CX + S * dx * 0.6, ay = CY + S * 170;
+  [bR, bG, bB].forEach((A, n) => {
+    borra(A); const Q = quinas[n], az = [2, 9, 27][n] * resp;
+    for (let j = 0; j <= ROWS; j++) { const a = Math.max(0, j - 1) * COLS, b = Math.min(ROWS - 1, j) * COLS, ey = (OY + j * CH - ay) / (610 * S);
+      for (let i = 0; i <= COLS; i++) { const c = Math.max(0, i - 1), d = Math.min(COLS - 1, i), ex = (OX + i * CW - ax) / (500 * S);
+        const x = (A[a + c] + A[a + d] + A[b + c] + A[b + d]) * 0.25, h = Math.max(0, 1 - ex * ex - ey * ey);
+        Q[j * FC + i] = (x < 0.003 ? 0 : 135 * (1 - Math.exp(-1.05 * (x - 0.003)))) + az * h * h; } }
+  });
+
+  // converte luz em letras e pinta
+  const [QR, QG, QB] = quinas; let k = 0;
+  px32.fill(0xFF000000);
+  for (let j = 0; j < ROWS; j++) for (let i = 0; i < COLS; i++, k++) {
+    const R = dR[k] + tR[k] + fR[k], G = dG[k] + tG[k] + fG[k], Z = dB[k] + tB[k] + fB[k], mx = Math.max(R, G, Z, 1e-6);
+    const val = 1 - Math.exp(-1.35 * mx), pos = val * 9.85;
+    let n = pos | 0; if (n > NL - 1) n = NL - 1;
+    let f = n < NL - 1 ? suave(0.6, 1, pos - n) : 0;
+    const q0 = j * FC + i, q1 = q0 + FC;
+    const r0 = QR[q0], r1 = QR[q0 + 1], r2 = QR[q1], r3 = QR[q1 + 1], g0 = QG[q0], g1 = QG[q0 + 1], g2 = QG[q1], g3 = QG[q1 + 1];
+    const b0 = QB[q0], b1 = QB[q0 + 1], b2 = QB[q1], b3 = QB[q1 + 1], brilho = b0 + b1 + b2 + b3 + r0 + r1 + r2 + r3;
+    if (n === 0 && f === 0 && brilho === 0) continue;
+    // onde o tentáculo domina, a letra é um traço que acompanha a curva
+    const mt = Math.max(tR[k], tG[k], tB[k]);
+    const lam = suave(0.50, 0.72, mt / mx) * suave(0.035, 0.09, mt);
+    if (lam > 0) {
+      const w = tW[k], c2 = tC[k] / w, s2 = tS[k] / w, cu = tK[k] / w, ang = 0.5 * Math.atan2(s2, c2);  // + = desce para a direita
+      const dir = suave(0.17, 0.27, ang), esq = suave(0.17, 0.27, -ang), reto = 1 - dir - esq;
+      const pa = suave(0.0022, 0.0036, cu), pf = suave(0.0022, 0.0036, -cu);
+      pesoT[2] = dir; pesoT[1] = esq; pesoT[3] = reto * pa; pesoT[4] = reto * pf; pesoT[0] = reto * (1 - pa - pf);
+    }
+    const M = letras[n], N = letras[Math.min(NL - 1, n + 1)];
+    const lum = 255 * (0.26 + 0.80 * Math.pow(val, 0.85)) / mx, br = 0.26 * suave(0.55, 1, val) * mx;   // o mais claro puxa um pouco para o branco
+    const cR = (R + (mx - R) * br / mx) * lum, cG = (G + (mx - G) * br / mx) * lum, cB = (Z + (mx - Z) * br / mx) * lum;
+    const x0 = OX + i * CW, y0 = OY + j * CH, ganho = 1.15 * lam;
+    const vazia = n === 0 && f === 0 && lam === 0;
+    let mk = M;
+    if (lam > 0) {
+      mk = mista; const a0 = (1 - f) * (1 - lam), a1 = f * (1 - lam);
+      for (let p = 0; p < mk.length; p++) mk[p] = M[p] * a0 + N[p] * a1;
+      for (let c = 0; c < 5; c++) { const g = ganho * pesoT[c], L = tracos[c]; if (g > 0) for (let p = 0; p < mk.length; p++) mk[p] += L[p] * g; }
+    } else if (f > 0) { mk = mista; for (let p = 0; p < mk.length; p++) mk[p] = M[p] * (1 - f) + N[p] * f; }
+    const xa = x0 < 0 ? -x0 : 0, xb = x0 + CW > W ? W - x0 : CW;
+    for (let y = 0; y < CH; y++) {
+      const Yp = y0 + y; if (Yp < 0 || Yp >= H) continue;
+      const v = (y + 0.5) / CH;
+      let ra = r0 + (r2 - r0) * v, ga = g0 + (g2 - g0) * v, ba = b0 + (b2 - b0) * v;
+      const rb = (r1 + (r3 - r1) * v - ra) / CW, gb = (g1 + (g3 - g1) * v - ga) / CW, bb = (b1 + (b3 - b1) * v - ba) / CW;
+      ra += rb * (xa + 0.5); ga += gb * (xa + 0.5); ba += bb * (xa + 0.5);
+      let o = (Yp * W + x0 + xa) * 4, p = y * CW + xa;
+      if (vazia) for (let x = xa; x < xb; x++, o += 4) { px[o] = ra; px[o + 1] = ga; px[o + 2] = ba; ra += rb; ga += gb; ba += bb; }
+      else for (let x = xa; x < xb; x++, p++, o += 4) { const a = mk[p];
+        px[o] = ra + cR * a; px[o + 1] = ga + cG * a; px[o + 2] = ba + cB * a; ra += rb; ga += gb; ba += bb; }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+// ---------- controle ----------
+let auto = true, ultimo = -1, inicio = null;
+window.desenhar = function(t){ auto = false; t = Number(t) || 0; quadro(((t % DUR) + DUR) % DUR); };
+function passo(agora){
+  if (!auto) return;
+  if (inicio === null) inicio = agora;
+  const f = Math.floor((agora - inicio) * FPS / 1000 + 1e-3) % (DUR * FPS);
+  if (f !== ultimo) { ultimo = f; quadro(f / FPS); }
+  requestAnimationFrame(passo);
+}
+for (let i = 0; i < 6; i++) quadro(i);                  // aquece o código antes de animar
+quadro(0);
+requestAnimationFrame(passo);
+})();
+</script>
+</body>
+</html>
