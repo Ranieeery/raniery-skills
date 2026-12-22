@@ -49,7 +49,7 @@ Write 12 to 25 questions for a whole project, 6 to 10 for one area, most likely 
 The blank lines inside `<details>` are required: without them GitHub shows raw Markdown.
 
 - **Level:** junior (what it is and how it works), mid-level (why, and what can fail), senior (cost, scale, what they would change).
-- **Short answer:** what one says in 30 seconds, 2 to 4 sentences, in spoken language. The conclusion comes in the first.
+- **Short answer:** what one says in 30 seconds, 2 to 4 sentences, in spoken language. The conclusion comes in the first. In another language, the key technical term has its English name in parentheses.
 - **Evidence:** what the user would open on screen to show it. Not needed for an overview, or for a concept the code only illustrates.
 - **If they push:** the likely next question, answered. This is where the interview is decided.
 - **Weak answer:** optional. The one that sounds right and gives away that it was memorized, and why.

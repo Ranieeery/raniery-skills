@@ -4,7 +4,7 @@ description: Turns a codebase into Markdown study guides (design choices with re
 disable-model-invocation: true
 argument-hint: "[defend | concepts | both] [area or folder] · practice [area]"
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # Codebase study
@@ -22,7 +22,14 @@ These instructions are in English; what you say and write is in the **user's lan
 3. the one they write in;
 4. English.
 
-A bare `/codebase-study`, code, or English docs in the repository say nothing about the user's language. The choice covers the questions you ask, the guides (headings and labels included), the mock interview and the final message. Translate the labels shown in the references naturally, and use the same one everywhere. Keep a technical term in the form an interviewer would say it, with a translation next to it when that helps.
+A bare `/codebase-study`, code, or English docs in the repository say nothing about the user's language. The choice covers the questions you ask, the guides (headings and labels included), the mock interview and the final message. Translate the labels shown in the references naturally, and use the same one everywhere.
+
+**Technical terms carry their English name.** Docs, error messages and many interviews use the English one, so the user should learn both. In any other language, write the translated term followed by the English in parentheses: "condição de corrida (race condition)", "bloqueio otimista (optimistic locking)".
+
+- Do it the first time the term appears in each guide, and again in each interview answer that depends on it, since answers are read on their own. After that, the translated term alone is enough.
+- If people who speak the language already say it in English (cache, deploy, rollback), use the English and skip the parentheses. If the English name does not explain itself, add a short gloss: "debounce (esperar a rajada acabar)".
+- Use the established name, not a literal translation of your own. Do not add English to the project's domain words or to ordinary words.
+- Keep it out of headings, where it makes titles and links longer; put it in the first sentence below.
 
 ## Modes
 
@@ -86,7 +93,7 @@ The guides go into git, which may be public: do not copy secrets, personal data 
 
 ## Updating
 
-The `codebase-study:` line holds the studied commit. Run `git diff --stat <commit>..HEAD`, reread only what changed, fix the affected choices and replace the commit. Keep the language the guides are in, unless the user asks for another. What the user wrote or confirmed by hand stays: if the code contradicts it, leave that whole entry or answer as it is, follow-ups included, and ask, offering a new version in their words. A choice that left the code leaves the guide, unless the change itself makes a good answer ("we started with X and moved to Y because…").
+The `codebase-study:` line holds the studied commit. Run `git diff --stat <commit>..HEAD`, reread only what changed, fix the affected choices and replace the commit. Keep the language the guides are in, unless the user asks for another. If they lack the English names of technical terms, add them to the terms table and to the entries you touch. What the user wrote or confirmed by hand stays: if the code contradicts it, leave that whole entry or answer as it is, follow-ups included, and ask, offering a new version in their words. A choice that left the code leaves the guide, unless the change itself makes a good answer ("we started with X and moved to Y because…").
 
 ## Final message
 

@@ -69,4 +69,6 @@ Two tables, because they serve different purposes.
 | Idempotency | Repeating a request gives the same result as making it once | `src/payments/webhook.ts` ignores an event it has seen | How do you guarantee it if the client retries on timeout? |
 ```
 
+In a guide written in another language, the first column always has both names, the translated one and the English in parentheses: `Condição de corrida (race condition)`. This table is where the user learns the vocabulary, so include every technical term the other guides give in English.
+
 Define a term by what it **is**, not by what it improves. If the team uses one word and the market another, give both: the user has to recognize the interviewer's. With the *concepts* focus, terms that support more than one entry also get a paragraph of their own below the table, with a link to the source.
